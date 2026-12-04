@@ -7,6 +7,40 @@ from std.math import isnan
 from std.sys.info import simd_width_of
 
 from mojagg.core.numeric import nan_or_zero
+from mojagg.drivers.guvectorize import (
+    DispatchPolicy,
+    GUFuncSchedule,
+    GUVectorizePlan,
+)
+
+
+struct MatrixSchedule(GUFuncSchedule):
+    """Use outer workers for batches and disjoint pair tiles for one matrix."""
+
+    @staticmethod
+    def work[N: Int](plan: GUVectorizePlan[N]) -> Int:
+        var variables = plan.operands[0].core_shape[0]
+        var observations = plan.operands[0].core_shape[1]
+        return (variables * (variables + 1) // 2) * observations
+
+    @staticmethod
+    def workers[
+        N: Int
+    ](
+        plan: GUVectorizePlan[N], policy: DispatchPolicy, first_address: Int
+    ) -> Int:
+        var batch = plan.outer_count
+        return policy.effective_workers(batch, Self.work[N](plan) * batch)
+
+    @staticmethod
+    def tile_workers[
+        N: Int
+    ](plan: GUVectorizePlan[N], policy: DispatchPolicy) -> Int:
+        if plan.outer_count == 1 and Self.work[N](plan) >= max(
+            policy.parallel_threshold, 0
+        ):
+            return policy.requested_workers()
+        return 1
 
 
 struct PairwiseAcc[dtype: DType](Copyable):

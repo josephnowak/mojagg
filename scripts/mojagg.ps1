@@ -43,7 +43,8 @@ Commands:
   doctor        Check WSL, Pixi, Mojo, Python, pytest, search tools, and binaries.
   files [text]  List files under python, src, and tests.
   search <expr> Search source text under python, src, and tests.
-  build         Compile the native Mojo extension.
+  build [--force]
+                Compile out-of-date native Mojo extensions.
   test-mojo     Run the Mojo smoke tests.
   test-python   Build the extension and run Python parity tests.
   test          Build the extension, then run Mojo and Python tests.
@@ -245,7 +246,7 @@ else
 fi
 printf '%s\n' 'Source roots: python src tests'
 printf '%s' 'Generated native binaries: '
-find python/mojagg -maxdepth 1 -type f \( -name 'nanfuncs_native*.so' -o -name 'nanfuncs_native*.pyd' -o -name 'nanfuncs_native*.dylib' -o -name 'groupby_native*.so' -o -name 'groupby_native*.pyd' -o -name 'groupby_native*.dylib' \) | wc -l
+find python/mojagg -maxdepth 1 -type f \( -name '*_native*.so' -o -name '*_native*.pyd' -o -name '*_native*.dylib' \) | wc -l
 printf '%s\n' 'Working tree:'
 git -c core.autocrlf=true status --short
 '@
@@ -291,7 +292,7 @@ fi
         @'
 ensure_pixi
 "\$PIXI" install --locked
-run_pixi build-ext
+run_pixi build-ext "\$@"
 '@
         break
     }
@@ -449,7 +450,7 @@ run_pixi mojo run benchmarks/nancovmatrix_cartesian.mojo "\$@"
     "clean-native" {
         @'
 printf '%s\n' 'Removing generated native binaries under python/mojagg:'
-find python/mojagg -maxdepth 1 -type f \( -name 'nanfuncs_native*.so' -o -name 'nanfuncs_native*.pyd' -o -name 'nanfuncs_native*.dylib' -o -name 'groupby_native*.so' -o -name 'groupby_native*.pyd' -o -name 'groupby_native*.dylib' \) -print -delete
+find python/mojagg -maxdepth 1 -type f \( -name '*_native*.so' -o -name '*_native*.pyd' -o -name '*_native*.dylib' \) -print -delete
 '@
         break
     }

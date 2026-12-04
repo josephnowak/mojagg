@@ -1,6 +1,6 @@
 # AGENTS.md — mojagg
 
-Guidance for AI agents (and humans) working in this repo. Follow `.agents/skills/mojagg-workflow/SKILL.md` for the WSL-first workflow, and read `.claude/skills/mojagg/SKILL.md` for the full function catalog, parity semantics, and performance patterns before touching kernels.
+Guidance for AI agents (and humans) working in this repo. Follow `.agents/skills/mojagg-workflow/SKILL.md` for the WSL-first workflow, and read `.claude/skills/mojagg/SKILL.md` for the kernel, binding, parity, and performance conventions.
 
 ## Canonical local workflow
 
@@ -30,11 +30,11 @@ Use `--env py310`, `--env py311`, `--env py312`, `--env py313`, or `--env py314`
 
 ```
 src/mojagg/            Mojo package
-  core/                config (MojaggConfig, GlobalConfig), dispatch (DispatchPolicy), registry (dtype matrix), simd utils
-  drivers/             reduce_axis, group_reduce, rolling_axis, rolling_exp_axis, rolling_matrix
-  nanfuncs/  groupby/  rolling/  fill/   one file per op
-  python/              PythonModuleBuilder bindings (one module per family)
-python/mojagg/         Python facade: numbagg-identical signatures, config ctx manager, dtype validation
+  core/                DispatchPolicy, SIMD and numerical helpers
+  drivers/             guvectorize planner, runtime metadata, core views/batches, and worker execution
+  nanfuncs/  groupby/  moving/   numerical kernels
+  python/              *_native registries, dispatch.mojo, and shared runner.mojo
+python/mojagg/         public signatures, configuration, dtype/axis validation, and result presentation
 tests/mojo/  tests/python/    unit tests / parity tests vs numbagg
 benchmarks/  public_benchmark.py, codspeed/ lightweight regression tests
 scripts/               lint_mojo.py, release helpers
@@ -43,7 +43,7 @@ scripts/               lint_mojo.py, release helpers
 
 ## Performance rules (enforced in review)
 
-- Kernels: zero-copy, no bounds checks, no allocs, SIMD with masked NaN handling, padded per-worker accumulators, prefetch on scatter loops. See SKILL.md §3.
+- Kernels: no allocation in hot loops, SIMD with guarded tails and NaN masks, and worker-local workspace. See [the driver reference](docs/guvectorize.md).
 - Dispatch thresholds come from benchmark data, never guesses; changes to `DispatchPolicy` require a benchmark diff in the PR.
 - Never silently copy/cast user input. Unsupported dtype → raise with the supported list.
 

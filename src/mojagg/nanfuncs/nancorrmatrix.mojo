@@ -5,12 +5,15 @@ from std.math import sqrt
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    CoreView,
+    DispatchPolicy,
     GUFuncKernel,
+    GUVectorizePlan,
 )
 from mojagg.core.numeric import nan_or_zero
 from mojagg.nanfuncs.nanmatrix import (
     MatrixPairwiseOp,
+    MatrixSchedule,
     PairwiseAcc,
     _accumulate_pair_simd,
     _nanmatrix_2d_contiguous,
@@ -21,13 +24,14 @@ struct NanCorrOp[dtype: DType](
     GUFuncKernel, ImplicitlyCopyable, MatrixPairwiseOp
 ):
     comptime out_dtype = Self.dtype
+    comptime Schedule = MatrixSchedule
     comptime Signature = Tuple[
-        GUTensor[
+        CoreView[
             Self.out_dtype,
             False,
             CoreSpec[Dim[0], Dim[1]],
         ],
-        GUTensor[
+        CoreView[
             Self.out_dtype,
             True,
             CoreSpec[Dim[0], Dim[0]],
@@ -38,10 +42,17 @@ struct NanCorrOp[dtype: DType](
     var n_obs: Int
     var inner_workers: Int
 
-    def __init__(out self, n_vars: Int, n_obs: Int, inner_workers: Int):
-        self.n_vars = n_vars
-        self.n_obs = n_obs
-        self.inner_workers = inner_workers
+    def __init__(out self):
+        self.n_vars = 0
+        self.n_obs = 0
+        self.inner_workers = 1
+
+    def prepare[
+        N: Int
+    ](mut self, plan: GUVectorizePlan[N], policy: DispatchPolicy):
+        self.n_vars = plan.operands[0].core_shape[0]
+        self.n_obs = plan.operands[0].core_shape[1]
+        self.inner_workers = MatrixSchedule.tile_workers[N](plan, policy)
 
     @always_inline
     @staticmethod

@@ -7,23 +7,31 @@ from mojagg.core.vectorize import vectorize_no_evl
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
+    OutputInit,
 )
-from mojagg.groupby.group_kernel import GroupKernel
+from mojagg.drivers.guvectorize_spec import GUFuncKernel
+from mojagg.groupby.group_schedule import GroupSchedule
 
 
 @fieldwise_init
 struct GroupNanProd[
     value_t: DType,
     label_t: DType,
-](GroupKernel, ImplicitlyCopyable):
+](GUFuncKernel, ImplicitlyCopyable):
     """Multiply valid values into dense groups, using one as the identity."""
 
+    comptime Schedule = GroupSchedule
     comptime Signature = Tuple[
-        GUTensor[Self.value_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.label_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.value_t, True, CoreSpec[Dim[1]]],
+        CoreView[Self.value_t, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.label_t, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.value_t, True, CoreSpec[Dim[1]]],
     ]
+
+    @staticmethod
+    def output_init(index: Int) -> OutputInit:
+        return OutputInit.ONE
 
     @always_inline
     @staticmethod

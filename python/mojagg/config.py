@@ -30,6 +30,7 @@ _ENV_VARS = {
     "parallel_min_groups": "MOJAGG_PARALLEL_MIN_GROUPS",
     "gpu_min_bytes": "MOJAGG_GPU_MIN_BYTES",
     "simd_width": "MOJAGG_SIMD_WIDTH",
+    "deterministic_serial": "MOJAGG_DETERMINISTIC_SERIAL",
 }
 
 
@@ -38,14 +39,13 @@ class MojaggConfig:
     """Resolved dispatch configuration. Passed by value into native calls."""
 
     backend: str = "auto"  # "auto" | "cpu" | "gpu"
-    threads: int = 0  # 0 = physical cores
-    # Parallel kicks in only when the outer loop has at least
-    # ``parallel_min_groups`` iterations and each input core has at least this
-    # many elements.
+    threads: int = 0  # 0 = logical cores
+    # Default outer dispatch gates on both the group count and work per core.
     parallel_threshold: int = 100_000
     parallel_min_groups: int = 8
     gpu_min_bytes: int = 1 << 26  # 64 MiB
     simd_width: int = 0  # 0 = native
+    deterministic_serial: bool = False  # Disable within-core reduction splits.
 
     @classmethod
     def from_env(cls) -> MojaggConfig:
@@ -57,6 +57,11 @@ class MojaggConfig:
                 continue
             if field == "backend":
                 kwargs[field] = raw.strip().lower()
+            elif field == "deterministic_serial":
+                value = raw.strip().lower()
+                if value not in {"0", "1", "false", "true"}:
+                    raise ValueError(f"{env} must be 0, 1, false, or true")
+                kwargs[field] = value in {"1", "true"}
             else:
                 kwargs[field] = int(raw)
         return cls(**kwargs)

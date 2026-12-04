@@ -9,36 +9,25 @@ strided read scratch, writable-core validation, and worker scheduling.
 """
 
 from mojagg.core.dispatch import DispatchPolicy
+from mojagg.drivers.core_batch import CoreBatch
+from mojagg.drivers.core_split import CoreSplit
 from mojagg.drivers.guvectorize_layout import (
     DimArray,
+    GUVectorizePlan,
     MAX_RANK,
     OperandPlan,
-)
-from mojagg.drivers.gutensor import (
-    AnyGUTensor,
-    GUTensor,
-    contiguous_strides,
-    tensor_element_count,
-)
-from mojagg.drivers.guvectorize_execute import (
     align_up_64,
-    execute_range,
-    execute_serial_or_parallel,
-    guvectorize,
-    max_input_core_length,
-    operand_requires_scratch,
     outer_offset,
 )
+from mojagg.drivers.core_view import AnyCoreView, CoreView, signature_specs
+from mojagg.drivers.guvectorize_execute import guvectorize
 from mojagg.drivers.guvectorize_plan import (
-    BroadcastDomain,
     CoreBindings,
-    GUVectorizePlan,
-    bind_core_dimensions,
-    build_signature_plan,
-    build_signature_plan_with_bindings,
-    resolve_core_dimensions,
-    validate_core_symbol,
+    plan_signature,
 )
+from mojagg.drivers.guvectorize_meta import OperandMeta, OperandSpec
+from mojagg.drivers.guvectorize_schedule import GUFuncSchedule, OuterSchedule
+from mojagg.drivers.output_init import OutputInit
 from mojagg.drivers.guvectorize_spec import (
     AxisSpec,
     BoolArray,
@@ -47,6 +36,6 @@ from mojagg.drivers.guvectorize_spec import (
     CoreSpecProtocol,
     Dim,
     FixedDim,
+    Flat,
     GUFuncKernel,
-    empty_signature,
 )

@@ -2,18 +2,27 @@
 
 The driver follows the gufunc split between a logical core and the remaining
 outer dimensions. ``CoreSpec`` describes the core dimensions at compile time;
-``AxisSpec`` selects the corresponding physical axes at runtime. The executor
-removes those axes from each operand, broadcasts the remaining input shapes,
-and calls ``GUFuncKernel.__call__`` once for every outer position.
+``AxisSpec`` selects the corresponding physical axes at runtime. The planner
+broadcasts the remaining input shapes and the executor presents each outer
+position as a prepared core.
 
 The operation receives a native tuple rather than named gufunc arguments. The
 tuple's dtype, read/write flags, and core specs are all part of its compile-time
-type, so the binding and the kernel must use exactly the same tuple order.
+type. The runner derives planner metadata from this tuple.
 """
 
 from std.collections import Array
 
-from mojagg.drivers.guvectorize_layout import DimArray, MAX_RANK
+from mojagg.core.dispatch import DispatchPolicy
+from mojagg.drivers.core_batch import CoreBatch
+from mojagg.drivers.core_split import CoreSplit, UnsplitCore
+from mojagg.drivers.guvectorize_layout import (
+    DimArray,
+    GUVectorizePlan,
+    MAX_RANK,
+)
+from mojagg.drivers.guvectorize_schedule import GUFuncSchedule, OuterSchedule
+from mojagg.drivers.output_init import OutputInit
 
 
 comptime BoolArray = Array[Bool, MAX_RANK]
@@ -29,6 +38,7 @@ trait CoreDim(Copyable & Deinitable):
 
     comptime value: Int
     comptime is_fixed: Bool
+    comptime is_flat: Bool = False
 
 
 struct FixedDim[size: Int](CoreDim, ImplicitlyCopyable):
@@ -45,10 +55,19 @@ struct Dim[symbol_id: Int](CoreDim, ImplicitlyCopyable):
     comptime is_fixed = False
 
 
+struct Flat[Symbol: CoreDim](CoreDim, ImplicitlyCopyable):
+    """A symbolic dimension that can consume several ordered physical axes."""
+
+    comptime value = Self.Symbol.value
+    comptime is_fixed = Self.Symbol.is_fixed
+    comptime is_flat = True
+
+
 trait CoreSpecProtocol:
     """Associated metadata exposed by a core-shape specification."""
 
     comptime rank: Int
+    comptime flat: Bool = False
 
     @staticmethod
     def values() -> DimArray:
@@ -64,11 +83,21 @@ struct CoreSpec[*Dims: CoreDim](CoreSpecProtocol):
 
     ``CoreSpec[]`` is a scalar core. Equal ``Dim`` IDs express equal runtime
     extents, while ``FixedDim`` expresses an exact extent. The runtime shape is
-    resolved later by ``build_signature_plan``.
+    resolved later by ``plan_signature``.
     """
 
     comptime rank = len(Self.Dims)
     comptime dimensions = Tuple[*Self.Dims]
+    comptime flat = Self._is_flat()
+
+    @staticmethod
+    def _is_flat() -> Bool:
+        comptime assert Self.rank <= MAX_RANK
+        comptime for i in range(Self.rank):
+            comptime if Self.Dims[i].is_flat:
+                comptime assert Self.rank == 1 and not Self.Dims[i].is_fixed
+                return True
+        return False
 
     @staticmethod
     def values() -> DimArray:
@@ -102,6 +131,14 @@ struct AxisSpec(Copyable):
     def empty() -> Self:
         return Self(DimArray(fill=0), 0)
 
+    @staticmethod
+    def all(rank: Int) -> Self:
+        var axes = Self.empty()
+        axes.count = rank
+        for i in range(min(rank, MAX_RANK)):
+            axes[i] = i
+        return axes^
+
     @always_inline
     def __getitem__(self, index: Int) -> Int:
         return self.values[index]
@@ -114,26 +151,44 @@ struct AxisSpec(Copyable):
 trait GUFuncKernel(Copyable & Deinitable):
     """Operation contract for one prepared core tuple.
 
-    ``__call__`` is the inner gufunc body. It is called once per outer slice
-    with descriptors whose active lengths are the selected core lengths. Rank,
-    axis normalization, outer broadcasting, source strides, scratch copies,
-    and worker scheduling have already been handled by the driver.
+    ``__call__`` is the fallback for one outer slice. The views carry only the
+    prepared core's address, length, and element step.
 
     The trait cannot declare a parameterized variadic argument in the current
     Mojo version, so each operation supplies a concrete native tuple through
     its ``Signature`` associated constant.
     """
 
-    comptime Signature: Defaultable
+    comptime Signature: Defaultable & Copyable & Deinitable
+    comptime Schedule: GUFuncSchedule = OuterSchedule
+    comptime Split: CoreSplit = UnsplitCore
 
-    # A parameterized variadic trait would express direct named arguments, but
-    # Mojo 1.0 does not permit parameters on trait declarations.  The concrete
-    # signature remains fully static and the operation receives one native tuple.
-    def __call__(mut self, tensors: Self.Signature):
+    def __call__(mut self, views: Self.Signature):
         ...
 
+    def prepare[
+        N: Int
+    ](mut self, plan: GUVectorizePlan[N], policy: DispatchPolicy):
+        """Resolve per-call parameters from a validated plan, before worker copies.
+        """
+        pass
 
-def empty_signature[Operation: GUFuncKernel]() -> Operation.Signature:
-    """Create the unbound descriptor tuple declared by an operation."""
+    @staticmethod
+    def output_init(index: Int) -> OutputInit:
+        return OutputInit.NONE
 
-    return Operation.Signature()
+    @staticmethod
+    def workspace_bytes[N: Int](plan: GUVectorizePlan[N]) -> Int:
+        return 0
+
+    def bind_workspace(mut self, address: Int):
+        pass
+
+    @staticmethod
+    def preferred_batch_multiple() -> Int:
+        """Preferred worker-chunk alignment, or zero for scalar-only kernels."""
+        return 0
+
+    def run_batch[N: Int](mut self, batch: CoreBatch[Self.Signature, N]) -> Int:
+        """Process a prefix of a scratch-free run and return its length."""
+        return 0

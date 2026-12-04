@@ -35,7 +35,7 @@ Use the wrapper’s `files` and `search` commands for discovery. Treat `.pixi/`,
 - Mojo kernel, driver, or binding change: run `test-mojo` and `test-python`.
 - Cross-layer change: run `test`.
 - Style or convention change: run `lint`.
-- Performance change: run `bench-quick` and compare against the numbagg reference when applicable.
+- Performance change: run `bench-public --profile quick` and compare against the numbagg reference when applicable.
 
 The Python test commands build the native extension before running parity tests. A missing or stale native binary is an environment failure; run `doctor` or `clean-native`, then `build` through the wrapper.
 

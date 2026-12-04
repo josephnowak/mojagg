@@ -111,6 +111,51 @@ def test_fill_2d_axes(op_name, dtype, axis):
 
 
 @pytest.mark.parametrize("op_name", ["ffill", "bfill"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("limit", [None, 0, 1, 7, 2**33])
+@pytest.mark.parametrize("threads", [1, 4])
+def test_fill_interleaved_with_simd_tail(op_name, dtype, limit, threads):
+    rng = np.random.default_rng(42)
+    values = rng.standard_normal((67, 11)).astype(dtype)
+    values[rng.random(values.shape) < 0.3] = np.nan
+    values[:, 0] = np.nan
+    values[8:26, 1] = np.nan
+    values[[7, 26], 1] = [-0.0, -0.0]
+    values[[2, 61], 2] = [np.inf, -np.inf]
+    values[:5, 3] = np.nan
+    values[-5:, 4] = np.nan
+    expected = _numbagg_fill(op_name, values, limit=limit, axis=0)
+
+    with mojagg.config(threads=threads, parallel_threshold=1, parallel_min_groups=1):
+        actual = getattr(mojagg, op_name)(values, limit=limit, axis=0)
+
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
+    assert not np.shares_memory(values, actual)
+    np.testing.assert_array_equal(actual, expected)
+    zeros = expected == 0
+    np.testing.assert_array_equal(np.signbit(actual[zeros]), np.signbit(expected[zeros]))
+
+
+@pytest.mark.parametrize("op_name", ["ffill", "bfill"])
+@pytest.mark.parametrize("layout", ["reversed", "spaced", "broadcast"])
+def test_fill_strided_layouts(op_name, layout):
+    rng = np.random.default_rng(43)
+    values = rng.standard_normal((37, 13))
+    values[rng.random(values.shape) < 0.4] = np.nan
+    if layout == "reversed":
+        values = values[::-2]
+    elif layout == "spaced":
+        values = values[:, ::2]
+    else:
+        values = np.broadcast_to(values[0], values.shape)
+
+    actual = getattr(mojagg, op_name)(values, limit=3, axis=0)
+    expected = _numbagg_fill(op_name, values, limit=3, axis=0)
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("op_name", ["ffill", "bfill"])
 @pytest.mark.parametrize("dtype", [np.int32, np.int64])
 def test_fill_integer_dtypes_bulk_copy(op_name, dtype):
     values = np.arange(50, dtype=dtype)

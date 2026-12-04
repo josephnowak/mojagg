@@ -1,16 +1,16 @@
 """NaN-aware mean operation for the guvectorize driver."""
 
-from std.algorithm import vectorize
 from std.collections import Span
-from std.math import isnan
 from std.sys.info import simd_width_of
 
-from mojagg.core.numeric import load_block_or_identity, nan_or_zero
-from mojagg.drivers.guvectorize import (
-    CoreSpec,
-    Dim,
-    GUTensor,
-    GUFuncKernel,
+from mojagg.core.numeric import nan_or_zero
+from mojagg.drivers.guvectorize import CoreBatch, GUFuncKernel
+from mojagg.nanfuncs.nansum import (
+    SumInput,
+    SumOutput,
+    sum_core,
+    sum_input,
+    sum_interleaved,
 )
 
 
@@ -22,57 +22,36 @@ def nan_mean_contiguous[
 ]:
     """Accumulate a contiguous core with dtype-native sum and integer count."""
 
-    comptime width = simd_width_of[dtype]()
-    var pointer = values.unsafe_ptr()
-    var total = SIMD[dtype, width](0.0)
-    var count = SIMD[DType.int64, width](0)
-    var value_zero = SIMD[dtype, width](0.0)
-    var count_zero = SIMD[DType.int64, width](0)
-    var one = SIMD[DType.int64, width](1)
-
-    def step[
-        vector_width: Int
-    ](
-        i: Int,
-        evl: Int,
-    ) {
-        imm pointer,
-        mut total,
-        mut count,
-        imm value_zero,
-        imm count_zero,
-        imm one,
-    }:
-        var block = load_block_or_identity[dtype, width](
-            pointer, i, evl, nan_or_zero[dtype]()
-        )
-        var missing = isnan(block)
-        total += missing.select(value_zero, block)
-        count += missing.select(count_zero, one)
-
-    vectorize[width, unroll_factor=1](len(values), step)
-    return (total.reduce_add(), count.reduce_add())
+    return sum_core[dtype, 1, True](values.unsafe_ptr(), len(values))
 
 
 @fieldwise_init
 struct NanMean[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """Accumulate and write the result in the requested dtype."""
 
-    comptime value_dtype = Self.dtype
-    comptime out_dtype = Self.dtype
-    comptime Signature = Tuple[
-        GUTensor[Self.value_dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.out_dtype, True, CoreSpec[]],
-    ]
+    comptime Signature = Tuple[SumInput[Self.dtype], SumOutput[Self.dtype]]
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):
         var input, output = tensors
-        var values = input.read_span()
-        var state = nan_mean_contiguous[Self.dtype](values)
+        var state = sum_input[Self.dtype, 1, True](input)
         var total = state[0]
         var count = state[1]
         if count == 0:
-            output.write_span()[0] = nan_or_zero[Self.dtype]()
+            output.write_ptr()[] = nan_or_zero[Self.dtype]()
         else:
-            output.write_span()[0] = total / Scalar[Self.dtype](count)
+            output.write_ptr()[] = total / Scalar[Self.dtype](count)
+
+    @staticmethod
+    def preferred_batch_multiple() -> Int:
+        return simd_width_of[Self.dtype]()
+
+    @always_inline
+    def run_batch[N: Int](mut self, batch: CoreBatch[Self.Signature, N]) -> Int:
+        var input, output = batch.first
+        var cores = batch.adjacent_tiles(
+            Self.preferred_batch_multiple(), input.core_step, output.length
+        )
+        if cores == 0:
+            return 0
+        return sum_interleaved[Self.dtype, 1, True](input, output, cores)

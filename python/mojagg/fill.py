@@ -10,20 +10,6 @@ import numpy as np
 from mojagg import _native
 from mojagg.config import get_config
 
-_FFILL_KERNELS = {
-    np.dtype(np.float64): _native.ffill_f64,
-    np.dtype(np.float32): _native.ffill_f32,
-    np.dtype(np.int64): _native.ffill_i64,
-    np.dtype(np.int32): _native.ffill_i32,
-}
-
-_BFILL_KERNELS = {
-    np.dtype(np.float64): _native.bfill_f64,
-    np.dtype(np.float32): _native.bfill_f32,
-    np.dtype(np.int64): _native.bfill_i64,
-    np.dtype(np.int32): _native.bfill_i32,
-}
-
 
 def _normalize_fill_axes(axis, ndim: int) -> tuple[int, ...]:
     if isinstance(axis, tuple):
@@ -69,17 +55,9 @@ def _fill(
     if orig_dtype not in (np.float32, np.float64):
         target_dtype = np.float32 if orig_dtype.itemsize <= 4 else np.float64
         a = a.astype(target_dtype)
-    else:
-        target_dtype = orig_dtype
 
-    kernel_dict = _BFILL_KERNELS if is_backward else _FFILL_KERNELS
-    kernel = kernel_dict[target_dtype]
-
-    if not a.dtype.isnative:
-        a = a.byteswap().view(a.dtype.newbyteorder("="))
-
-    cfg = get_config()
-    out_execution = kernel(a, axes, limit, cfg)
+    kernel = _native.nanfuncs.bfill if is_backward else _native.nanfuncs.ffill
+    out_execution = kernel((a,), (axes,), (limit,), get_config())
     output_axes = tuple(range(out_execution.ndim - len(axes), out_execution.ndim))
     out = np.moveaxis(out_execution, output_axes, axes)
 

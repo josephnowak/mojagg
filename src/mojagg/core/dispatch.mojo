@@ -3,18 +3,31 @@
 from std.sys.info import num_logical_cores
 
 
-@fieldwise_init
-struct DispatchPolicy(Copyable):
+struct DispatchPolicy(ImplicitlyCopyable):
     var workers: Int
     var parallel_threshold: Int
     var parallel_min_groups: Int
+    var deterministic_serial: Bool
+
+    def __init__(
+        out self,
+        workers: Int,
+        parallel_threshold: Int,
+        parallel_min_groups: Int,
+        deterministic_serial: Bool = False,
+    ):
+        self.workers = workers
+        self.parallel_threshold = parallel_threshold
+        self.parallel_min_groups = parallel_min_groups
+        self.deterministic_serial = deterministic_serial
+
+    @always_inline
+    def requested_workers(self) -> Int:
+        return max(self.workers if self.workers > 0 else num_logical_cores(), 1)
 
     @always_inline
     def effective_workers(self, outer_count: Int, inner_length: Int) -> Int:
-        var requested = (
-            self.workers if self.workers > 0 else num_logical_cores()
-        )
-        if outer_count <= 1 or requested <= 1:
+        if outer_count <= 1 or self.workers == 1:
             return 1
         # Parallel dispatch has two independent, inclusive gates: enough outer
         # invocations to distribute and enough work in each input core to make
@@ -23,4 +36,4 @@ struct DispatchPolicy(Copyable):
             return 1
         if inner_length < max(self.parallel_threshold, 0):
             return 1
-        return min(requested, outer_count)
+        return min(self.requested_workers(), outer_count)

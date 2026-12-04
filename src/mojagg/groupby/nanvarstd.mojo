@@ -6,11 +6,14 @@ from std.sys.info import simd_width_of
 from mojagg.core.numeric import nan_or_zero
 from mojagg.core.vectorize import vectorize_no_evl
 from mojagg.core.preallocated import Preallocated
-from mojagg.groupby.group_kernel import GroupKernel
+from mojagg.drivers.guvectorize_spec import GUFuncKernel
+from mojagg.groupby.group_schedule import GroupSchedule
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
+    OutputInit,
 )
 
 
@@ -19,14 +22,19 @@ struct GroupNanVarStd[
     value_t: DType,
     label_t: DType,
     is_std: Bool,
-](GroupKernel, ImplicitlyCopyable):
+](GUFuncKernel, ImplicitlyCopyable):
     """Accumulate sum, sum of squares, and count for each group."""
 
+    comptime Schedule = GroupSchedule
     comptime Signature = Tuple[
-        GUTensor[Self.value_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.label_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.value_t, True, CoreSpec[Dim[1]]],
+        CoreView[Self.value_t, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.label_t, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.value_t, True, CoreSpec[Dim[1]]],
     ]
+
+    @staticmethod
+    def output_init(index: Int) -> OutputInit:
+        return OutputInit.ZERO
 
     var ddof: Int
     var counts: Preallocated[Self.label_t]

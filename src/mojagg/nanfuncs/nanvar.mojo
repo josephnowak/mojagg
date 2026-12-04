@@ -9,7 +9,8 @@ from mojagg.core.numeric import load_block_or_identity, nan_or_zero
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
     GUFuncKernel,
 )
 from mojagg.nanfuncs.nanmean import nan_mean_contiguous
@@ -51,8 +52,8 @@ struct NanVar[
     comptime value_dtype = Self.dtype
     comptime out_dtype = Self.dtype
     comptime Signature = Tuple[
-        GUTensor[Self.value_dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.out_dtype, True, CoreSpec[]],
+        CoreView[Self.value_dtype, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.out_dtype, True, CoreSpec[]],
     ]
 
     var ddof: Int

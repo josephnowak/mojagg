@@ -1,8 +1,30 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 import mojagg
+
+
+@pytest.mark.parametrize("shape", [(3, 5), (2, 3, 5)])
+def test_reductions_on_fortran_arrays(shape):
+    import numbagg
+
+    values = np.arange(np.prod(shape), dtype=np.float64).reshape(shape).copy(order="F")
+    values.ravel(order="F")[::5] = np.nan
+    registered = mojagg.is_registered()
+    mojagg.unregister()
+    try:
+        for axis in range(values.ndim):
+            for name in ("nansum", "nancount", "nanmean", "anynan", "allnan"):
+                actual = getattr(mojagg, name)(values, axis=axis)
+                expected = getattr(numbagg, name)(values, axis=axis)
+                assert actual.dtype == expected.dtype
+                assert actual.shape == expected.shape
+                np.testing.assert_array_equal(actual, expected)
+    finally:
+        if registered:
+            mojagg.register()
 
 
 def test_matrix_places_selected_core_at_the_end():

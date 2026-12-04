@@ -5,8 +5,10 @@ from std.collections import Span
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    CoreView,
+    DispatchPolicy,
     GUFuncKernel,
+    GUVectorizePlan,
 )
 from mojagg.moving.moving_matrix_helpers import (
     _first_observation_shift,
@@ -20,8 +22,8 @@ struct MoveCorrMatrixKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """SIMD-driver-compatible ``(m,n) -> (m,n,n)`` rolling correlation."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0], Dim[1]]],
-        GUTensor[
+        CoreView[Self.dtype, False, CoreSpec[Dim[0], Dim[1]]],
+        CoreView[
             Self.dtype,
             True,
             CoreSpec[Dim[0], Dim[1], Dim[1]],
@@ -33,17 +35,17 @@ struct MoveCorrMatrixKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     var window: Int
     var min_count: Int
 
-    def __init__(
-        out self,
-        n_vars: Int,
-        n_obs: Int,
-        window: Int,
-        min_count: Int,
-    ):
-        self.n_vars = n_vars
-        self.n_obs = n_obs
+    def __init__(out self, window: Int, min_count: Int):
+        self.n_vars = 0
+        self.n_obs = 0
         self.window = window
         self.min_count = min_count
+
+    def prepare[
+        N: Int
+    ](mut self, plan: GUVectorizePlan[N], policy: DispatchPolicy):
+        self.n_obs = plan.operands[0].core_shape[0]
+        self.n_vars = plan.operands[0].core_shape[1]
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):

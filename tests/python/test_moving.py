@@ -6,35 +6,13 @@ import pytest
 import mojagg
 
 
-def _numbagg_move_sum(values, *, window, min_count, axis):
+def _numbagg_move(name, *arrays, **kwargs):
     import numbagg
 
     registered = mojagg.is_registered()
     mojagg.unregister()
     try:
-        return numbagg.move_sum(
-            values,
-            window=window,
-            min_count=min_count,
-            axis=axis,
-        )
-    finally:
-        if registered:
-            mojagg.register()
-
-
-def _numbagg_move(name, *arrays, window, min_count, axis):
-    import numbagg
-
-    registered = mojagg.is_registered()
-    mojagg.unregister()
-    try:
-        return getattr(numbagg, name)(
-            *arrays,
-            window=window,
-            min_count=min_count,
-            axis=axis,
-        )
+        return getattr(numbagg, name)(*arrays, **kwargs)
     finally:
         if registered:
             mojagg.register()
@@ -52,7 +30,8 @@ def test_move_sum_matches_numbagg(dtype, window, min_count):
         window=window,
         min_count=min_count,
     )
-    expected = _numbagg_move_sum(
+    expected = _numbagg_move(
+        "move_sum",
         values,
         window=window,
         min_count=min_count,
@@ -73,7 +52,8 @@ def test_move_sum_axis_and_strided_input(axis):
         values = values[:, ::-1]
 
     actual = mojagg.move_sum(values, window=3, min_count=2, axis=axis)
-    expected = _numbagg_move_sum(
+    expected = _numbagg_move(
+        "move_sum",
         values,
         window=3,
         min_count=2,
@@ -104,7 +84,8 @@ def test_move_sum_float32_repeated_window_matches_numbagg():
     random = np.random.RandomState(0)
     values = np.tile((random.rand(10) * 1e13).astype(np.float32), 100)
     result = mojagg.move_sum(values, window=10)
-    expected = _numbagg_move_sum(
+    expected = _numbagg_move(
+        "move_sum",
         values,
         window=10,
         min_count=None,
@@ -117,7 +98,8 @@ def test_move_sum_float16_promotes_to_float32():
     values = np.arange(17, dtype=np.float16)
     values[[2, 11]] = np.nan
     actual = mojagg.move_sum(values, window=5, min_count=2)
-    expected = _numbagg_move_sum(
+    expected = _numbagg_move(
+        "move_sum",
         values,
         window=5,
         min_count=2,
@@ -245,3 +227,132 @@ def test_moving_binary_empty_axis_is_rejected():
     values = np.arange(5, dtype=np.float64)
     with pytest.raises(ValueError, match="empty tuple"):
         mojagg.move_cov(values, values, window=3, axis=())
+
+
+def _interleaved_values(dtype, columns):
+    rng = np.random.default_rng(42)
+    # Distinct values avoid near-zero variances from cancellation in float32.
+    values = np.broadcast_to(np.arange(-17, 18)[None, :, None], (2, 35, columns))
+    a = rng.permuted(values, axis=1).astype(dtype, order="C")
+    b = rng.permuted(values, axis=1).astype(dtype, order="C")
+    a[:, 1::7, ::3] = np.nan
+    b[:, 3::5, 1::3] = np.nan
+    a[:, :, 0] = np.nan
+    return a, b
+
+
+@pytest.mark.parametrize("name", ["move_var", "move_std", "move_cov", "move_corr"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("columns", [19, 24])
+def test_rolling_interleaved_moments(name, dtype, columns):
+    a, b = _interleaved_values(dtype, columns)
+    operation = getattr(mojagg, name)
+    with mojagg.config(threads=3, parallel_threshold=1, parallel_min_groups=2):
+        for x, y in (
+            (a, b),
+            (a[:, ::-1], b[:, ::-1]),
+            (a, np.broadcast_to(b[:, :, :1], a.shape)),
+            (a[:, :, ::-1], b[:, :, ::-1]),
+        ):
+            arrays = (x, y) if name in {"move_cov", "move_corr"} else (x,)
+            contiguous = tuple(np.ascontiguousarray(v.swapaxes(1, -1)) for v in arrays)
+            for window, min_count in ((5, 3), (35, 36)):
+                kwargs = {"window": window, "min_count": min_count}
+                actual = operation(*arrays, axis=1, **kwargs)
+                expected = _numbagg_move(name, *arrays, axis=1, **kwargs)
+                assert actual.shape == expected.shape
+                assert actual.dtype == expected.dtype
+                np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-6)
+                np.testing.assert_array_equal(
+                    actual, operation(*contiguous, axis=-1, **kwargs).swapaxes(1, -1)
+                )
+
+
+@pytest.mark.parametrize("name", ["move_var", "move_std", "move_cov", "move_corr"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("length", [128, 129])
+def test_rolling_short_rows_match_single_core(name, dtype, length):
+    rng = np.random.default_rng(42)
+    a = rng.integers(-64, 64, size=(11, length)).astype(dtype)
+    b = rng.integers(-64, 64, size=a.shape).astype(dtype)
+    a[0] = np.nan
+    a[:, ::13] = np.nan
+    b[:, ::19] = np.nan
+    operation = getattr(mojagg, name)
+    arrays = (a, b) if name in {"move_cov", "move_corr"} else (a,)
+
+    for min_count in (12, 24, 25):
+        kwargs = {"window": 24, "min_count": min_count}
+        expected = _numbagg_move(name, *arrays, axis=-1, **kwargs)
+        with mojagg.config(threads=1):
+            per_row = np.stack(
+                [operation(*(array[i] for array in arrays), **kwargs) for i in range(len(a))]
+            )
+            batched = operation(*arrays, **kwargs)
+        assert batched.shape == expected.shape
+        assert batched.dtype == expected.dtype
+        np.testing.assert_allclose(batched, expected, rtol=2e-5, atol=2e-6)
+        np.testing.assert_array_equal(batched, per_row)
+        with mojagg.config(threads=3, parallel_threshold=1, parallel_min_groups=2):
+            np.testing.assert_array_equal(operation(*arrays, **kwargs), per_row)
+
+
+@pytest.mark.parametrize("name", ["move_corr", "move_std"])
+def test_rolling_short_rows_preserve_rounding_near_zero_variance(name):
+    # Even small changes to product rounding can change the NaN mask here.
+    rng = np.random.default_rng(42)
+    a = 0.3 + rng.normal(0.0, 1e-9, size=(11, 128))
+    b = np.full(a.shape, 0.3)
+    a[:, ::13] = np.nan
+    b[:, ::19] = np.nan
+    arrays = (a, b) if name == "move_corr" else (a,)
+    operation = getattr(mojagg, name)
+    with mojagg.config(threads=1):
+        kwargs = {"window": 24, "min_count": 12}
+        per_row = np.stack(
+            [operation(*(array[i] for array in arrays), **kwargs) for i in range(len(a))]
+        )
+        np.testing.assert_array_equal(operation(*arrays, **kwargs), per_row)
+
+
+@pytest.mark.parametrize("name", ["move_var", "move_std", "move_cov", "move_corr"])
+def test_rolling_moments_long_float32_recurrence(name):
+    rng = np.random.default_rng(402)
+    a, b = rng.normal(1, 0.25, size=(2, 200_000)).astype(np.float32)
+    a[::31] = np.nan
+    b[::23] = np.nan
+    inputs = (a, b) if name in {"move_cov", "move_corr"} else (a,)
+    kwargs = {"window": 32, "min_count": 16, "axis": 0}
+    actual = getattr(mojagg, name)(*inputs, **kwargs)
+    expected = _numbagg_move(name, *inputs, **kwargs)
+    assert actual.dtype == expected.dtype == np.float32
+    np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("name", ["move_exp_nancount", "move_exp_nancov", "move_exp_nancorr"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("min_weight", [0.0, 0.4])
+def test_exponential_interleaved_moments(name, dtype, min_weight):
+    a, b = _interleaved_values(dtype, 24)
+    operation = getattr(mojagg, name)
+    # Exact binary decays keep the single-observation bias zero at warm-up.
+    alpha = np.resize(np.array([0.125, 0.25, 0.375], dtype=dtype), a.shape[1])
+
+    with mojagg.config(threads=3, parallel_threshold=1, parallel_min_groups=2):
+        for x, y, weight in (
+            (a, b, dtype(0.25)),
+            (a[:, ::-1], b[:, ::-1], dtype(0.25)),
+            (a, b, alpha[::-1]),
+            (a[:, :0], b[:, :0], dtype(0.25)),
+        ):
+            inputs = (x,) if name == "move_exp_nancount" else (x, y)
+            kwargs = {"alpha": weight, "min_weight": dtype(min_weight)}
+            actual = operation(*inputs, axis=1, **kwargs)
+            expected = _numbagg_move(name, *inputs, axis=1, **kwargs)
+            assert actual.shape == expected.shape
+            assert actual.dtype == expected.dtype
+            np.testing.assert_allclose(actual, expected, rtol=3e-4, atol=1e-5)
+            contiguous = tuple(np.ascontiguousarray(v.swapaxes(1, -1)) for v in inputs)
+            np.testing.assert_array_equal(
+                actual, operation(*contiguous, axis=-1, **kwargs).swapaxes(1, -1)
+            )

@@ -1,15 +1,4 @@
-"""Outer-slice execution for the combined-signature ``guvectorize`` driver.
-
-The executor owns the hot outer loop. It computes one address per operand from
-the broadcast outer coordinate, copies only non-contiguous read cores into a
-64-byte-aligned worker-local scratch block, rebinds descriptors to the active
-core length, and calls the operation. Parallelism is over outer slices; one
-large core is never split by this generic driver.
-
-Each worker receives an independent operation copy, descriptor tuple, and
-scratch region. This makes mutable operation state safe for kernels such as
-quantile that sort or otherwise mutate worker-private storage.
-"""
+"""Execute a planned gufunc with independent worker scratch and state."""
 
 from max.algorithm import parallelize
 from std.collections import Array
@@ -18,209 +7,229 @@ from std.memory.alloc import Layout as AllocLayout
 from std.sys import size_of
 
 from mojagg.core.dispatch import DispatchPolicy
-from mojagg.drivers.guvectorize_layout import OperandPlan
-from mojagg.drivers.gutensor import AnyGUTensor
-from mojagg.drivers.guvectorize_plan import GUVectorizePlan
+from mojagg.drivers.core_batch import CoreBatch, adjacent_tiles
+from mojagg.drivers.core_view import AnyCoreView, copy_core
+from mojagg.drivers.guvectorize_layout import (
+    GUVectorizePlan,
+    align_up_64,
+    outer_offset,
+)
 from mojagg.drivers.guvectorize_spec import GUFuncKernel
+from mojagg.drivers.guvectorize_split import try_split
+from mojagg.drivers.output_init import OutputInit, initialize_core
 
 
-@always_inline
-def align_up_64(value: Int) -> Int:
-    return ((value + 63) // 64) * 64
+@fieldwise_init
+struct WorkerStorage[N: Int]:
+    var base: Int
+    var stride: Int
+    var input_offsets: Array[Int, Self.N]
+    var workspace_offset: Int
+    var allow_batch: Bool
 
 
-@always_inline
-def max_input_core_length[
-    *Args: AnyGUTensor,
-](plan: GUVectorizePlan[len(Args)],) -> Int:
-    var result = 0
-    comptime for i in range(len(Args)):
-        if not Args[i].is_output:
-            result = max(result, plan.operands[i].core_length)
-    return result
-
-
-@always_inline
-def operand_requires_scratch[
-    index: Int,
-    *Args: AnyGUTensor,
-](plan: GUVectorizePlan[len(Args)],) -> Bool:
-    comptime if Args[index].is_output:
-        return False
-    else:
-        return (
-            not plan.operands[index].core_contiguous
-            and plan.operands[index].core_length > 0
-        )
-
-
-@always_inline
-def outer_offset(plan: OperandPlan, flat_outer: Int) -> Int:
-    """Convert a flat common outer index to an operand element offset."""
-    var remaining = flat_outer
-    var offset = 0
-    for axis in range(plan.outer_rank - 1, -1, -1):
-        var coordinate = remaining % plan.outer_shape[axis]
-        remaining //= plan.outer_shape[axis]
-        offset += coordinate * plan.outer_stride[axis]
-    return offset
-
-
-def execute_range[
-    Operation: GUFuncKernel,
-    *Args: AnyGUTensor,
+def _execute_range[
+    Operation: GUFuncKernel, *Args: AnyCoreView
 ](
     mut operation: Operation,
-    tensors: Tuple[*Args],
+    views: Tuple[*Args],
     plan: GUVectorizePlan[len(Args)],
     start: Int,
     end: Int,
     worker_id: Int,
-    scratch_base: Int,
-    scratch_stride: Int,
-    scratch_offsets: Array[Int, len(Args)],
+    storage: WorkerStorage[len(Args)],
 ):
-    """Run a contiguous outer-index range with one worker's state."""
-    # One descriptor copy per worker. The loop only rebinds its address and
-    # active length for each outer slice.
-    var local_tensors = tensors.copy()
-    for flat_outer in range(start, end):
+    var local_views = views.copy()
+    var destinations = Array[Int, len(Args)](fill=0)
+    var steps = Array[Int, len(Args)](fill=0)
+    var worker_base = storage.base + worker_id * storage.stride
+    if storage.workspace_offset >= 0:
+        operation.bind_workspace(worker_base + storage.workspace_offset)
+    comptime for i in range(len(Args)):
+        comptime if not Args[i].is_output:
+            if storage.input_offsets[i] >= 0:
+                destinations[i] = worker_base + storage.input_offsets[i]
+        steps[i] = plan.inner_step(i)
+    var extent = plan.inner_extent()
+
+    var first = start
+    while first < end:
+        var stop = end
+        if plan.outer_rank > 1:
+            stop = min(end, first + extent - first % extent)
+
+        var addresses = Array[Int, len(Args)](fill=0)
         comptime for i in range(len(Args)):
-            var offset = outer_offset(plan.operands[i], flat_outer)
-            var address = (
-                tensors[i].data_address()
-                + offset * size_of[Scalar[Args[i].dtype]]()
+            addresses[i] = views[i].data_address() + (
+                outer_offset(plan.operands[i], first)
+                * size_of[Scalar[Args[i].dtype]]()
             )
-            if operand_requires_scratch[i, *Args](plan):
-                var destination = (
-                    scratch_base
-                    + worker_id * scratch_stride
-                    + scratch_offsets[i]
+
+        var processed = 0
+        var initialized = False
+        comptime width = Operation.preferred_batch_multiple()
+        comptime if width > 0:
+            if storage.allow_batch and stop - first >= width:
+                var count = stop - first
+                comptime for i in range(len(Args)):
+                    comptime itemsize = size_of[Scalar[Args[i].dtype]]()
+                    var length = plan.operands[i].core_length
+                    comptime if Args[i].is_output and (
+                        Operation.output_init(i).kind != OutputInit.NONE.kind
+                    ):
+                        comptime identity = Operation.output_init(i)
+                        if steps[i] == length:
+                            initialize_core[Args[i].dtype, identity](
+                                addresses[i], length * count
+                            )
+                        else:
+                            for core in range(count):
+                                initialize_core[Args[i].dtype, identity](
+                                    addresses[i] + core * steps[i] * itemsize,
+                                    length,
+                                )
+                    local_views[i].bind_address(
+                        addresses[i], length, plan.operands[i].core_step
+                    )
+                initialized = True
+                var batch = CoreBatch[Operation.Signature, len(Args)](
+                    rebind[Operation.Signature](local_views).copy(),
+                    count,
+                    steps.copy(),
                 )
-                tensors[i].copy_core(plan.operands[i], offset, destination)
-                address = destination
-            local_tensors[i].bind_address(address, plan.operands[i].core_length)
+                processed = operation.run_batch[len(Args)](batch)
+                comptime for i in range(len(Args)):
+                    addresses[i] += (
+                        processed * steps[i] * size_of[Scalar[Args[i].dtype]]()
+                    )
 
-        operation(rebind[Operation.Signature](local_tensors))
+        for _ in range(first + processed, stop):
+            comptime for i in range(len(Args)):
+                var address = addresses[i]
+                comptime if Args[i].is_output:
+                    if not initialized:
+                        initialize_core[
+                            Args[i].dtype, Operation.output_init(i)
+                        ](address, plan.operands[i].core_length)
+                else:
+                    if destinations[i] != 0:
+                        copy_core[Args[i].dtype](
+                            plan.operands[i], address, destinations[i]
+                        )
+                        address = destinations[i]
+                local_views[i].bind_address(
+                    address,
+                    plan.operands[i].core_length,
+                    plan.operands[i].core_step,
+                )
+                addresses[i] += steps[i] * size_of[Scalar[Args[i].dtype]]()
+            operation(rebind[Operation.Signature](local_views))
+        first = stop
 
 
-def execute_serial_or_parallel[
-    Operation: GUFuncKernel,
-    *Args: AnyGUTensor,
+def _execute[
+    Operation: GUFuncKernel, *Args: AnyCoreView
 ](
     operation: Operation,
-    tensors: Tuple[*Args],
+    views: Tuple[*Args],
     plan: GUVectorizePlan[len(Args)],
-    tasks: Int,
-    scratch_base: Int,
-    scratch_stride: Int,
-    scratch_offsets: Array[Int, len(Args)],
+    var tasks: Int,
+    storage: WorkerStorage[len(Args)],
 ):
-    """Choose serial execution or copy state into parallel workers."""
     if tasks <= 1:
         var local_operation = operation.copy()
-        execute_range[Operation, *Args](
-            local_operation,
-            tensors,
-            plan,
-            0,
-            plan.outer_count,
-            0,
-            scratch_base,
-            scratch_stride,
-            scratch_offsets,
+        _execute_range[Operation, *Args](
+            local_operation, views, plan, 0, plan.outer_count, 0, storage
         )
         return
 
     var chunk = (plan.outer_count + tasks - 1) // tasks
+    comptime width = Operation.preferred_batch_multiple()
+    comptime if width > 1:
+        var inner = plan.inner_extent()
+        # Don't trade workers for tile alignment on ordinary contiguous cores.
+        if (
+            storage.allow_batch
+            and inner % width == 0
+            and adjacent_tiles(
+                inner,
+                width,
+                plan.operands[0].core_step,
+                plan.inner_step(0),
+                plan.inner_step(len(Args) - 1),
+                plan.operands[len(Args) - 1].core_length,
+            )
+            > 0
+        ):
+            chunk = ((chunk + width - 1) // width) * width
+            tasks = (plan.outer_count + chunk - 1) // chunk
 
     def worker(
         index: Int,
-    ) {
-        imm operation,
-        imm tensors,
-        imm plan,
-        imm chunk,
-        imm scratch_base,
-        imm scratch_stride,
-        imm scratch_offsets,
-    }:
+    ) {imm operation, imm views, imm plan, imm chunk, imm storage}:
         var local_operation = operation.copy()
         var start = index * chunk
         var stop = min(start + chunk, plan.outer_count)
-        execute_range[Operation, *Args](
-            local_operation,
-            tensors,
-            plan,
-            start,
-            stop,
-            index,
-            scratch_base,
-            scratch_stride,
-            scratch_offsets,
+        _execute_range[Operation, *Args](
+            local_operation, views, plan, start, stop, index, storage
         )
 
     parallelize(worker, tasks)
 
 
 def guvectorize[
-    Operation: GUFuncKernel,
-    *Args: AnyGUTensor,
+    Operation: GUFuncKernel, *Args: AnyCoreView
 ](
-    operation: Operation,
-    tensors: Tuple[*Args],
+    var operation: Operation,
+    views: Tuple[*Args],
     plan: GUVectorizePlan[len(Args)],
     policy: DispatchPolicy,
 ) raises:
-    """Execute an already planned combined-signature operation.
-
-    The signature carries the current input and output addresses. The plan
-    carries only shape and stride metadata, so output materialization can bind
-    caller-owned NumPy arrays without patching a second plan object.
-    """
-
     comptime assert (
         Operation.Signature == Tuple[*Args]
-    ), "tensor tuple does not match the kernel signature"
-
+    ), "view tuple does not match the kernel signature"
     if plan.outer_count == 0:
         return
 
-    var scratch_offsets = Array[Int, len(Args)](fill=0)
-    var inner_length = max_input_core_length[*Args](plan)
-    var workers = policy.effective_workers(plan.outer_count, inner_length)
-    var scratch_stride = 0
-    comptime for i in range(len(Args)):
-        if operand_requires_scratch[i, *Args](plan):
-            scratch_offsets[i] = align_up_64(scratch_stride)
-            scratch_stride = (
-                scratch_offsets[i]
-                + plan.operands[i].core_length
-                * size_of[Scalar[Args[i].dtype]]()
-            )
+    comptime if Operation.Split.block_elements > 0:
+        comptime assert (
+            len(Args) == 2
+        ), "split reductions require one input and one output"
+        if try_split[Operation.Split](
+            views[0], views[1], rebind[GUVectorizePlan[2]](plan), policy
+        ):
+            return
 
-    if scratch_stride > 0:
-        scratch_stride = align_up_64(scratch_stride)
-        var scratch_count = max(workers * scratch_stride, 1)
-        var scratch = alloc(AllocLayout[UInt8](count=scratch_count))
-        execute_serial_or_parallel[Operation, *Args](
-            operation,
-            tensors,
-            plan,
-            workers,
-            Int(scratch.unsafe_ptr()),
-            scratch_stride,
-            scratch_offsets,
-        )
-        dealloc(scratch^)
-        return
-
-    execute_serial_or_parallel[Operation, *Args](
-        operation,
-        tensors,
-        plan,
-        workers,
-        0,
-        0,
-        scratch_offsets,
+    operation.prepare[len(Args)](plan, policy)
+    var workers = Operation.Schedule.workers[len(Args)](
+        plan, policy, views[0].data_address()
     )
+    var storage = WorkerStorage[len(Args)](
+        0, 0, Array[Int, len(Args)](fill=-1), -1, True
+    )
+    comptime for i in range(len(Args)):
+        comptime if not Args[i].is_output:
+            if plan.operands[i].core_requires_copy:
+                storage.allow_batch = False
+                storage.input_offsets[i] = align_up_64(storage.stride)
+                storage.stride = (
+                    storage.input_offsets[i]
+                    + plan.operands[i].core_length
+                    * size_of[Scalar[Args[i].dtype]]()
+                )
+
+    var workspace = Operation.workspace_bytes[len(Args)](plan)
+    if workspace > 0:
+        storage.workspace_offset = align_up_64(storage.stride)
+        storage.stride = storage.workspace_offset + workspace
+
+    if storage.stride > 0:
+        storage.stride = align_up_64(storage.stride)
+        var scratch = alloc(
+            AllocLayout[UInt8](count=workers * storage.stride + 63)
+        )
+        storage.base = align_up_64(Int(scratch.unsafe_ptr()))
+        _execute[Operation, *Args](operation, views, plan, workers, storage)
+        dealloc(scratch^)
+    else:
+        _execute[Operation, *Args](operation, views, plan, workers, storage)

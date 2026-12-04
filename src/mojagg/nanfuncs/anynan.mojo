@@ -1,13 +1,19 @@
-"""NaN-aware any predicate for one prepared contiguous core."""
+"""NaN-aware any predicate for one prepared core."""
 
-from std.math import isnan
 from std.sys.info import simd_width_of
 
 from mojagg.drivers.guvectorize import (
+    CoreBatch,
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
     GUFuncKernel,
+)
+from mojagg.nanfuncs.nanpredicate import (
+    match_extent,
+    PredicateSchedule,
+    predicate_interleaved,
 )
 
 
@@ -16,33 +22,33 @@ struct AnyNan[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """Write whether at least one value in the active core is NaN."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[DType.bool, True, CoreSpec[]],
+        CoreView[Self.dtype, False, CoreSpec[Flat[Dim[0]]], True],
+        CoreView[DType.bool, True, CoreSpec[]],
     ]
+    comptime Schedule = PredicateSchedule[Self.dtype, True]
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):
         var input, output = tensors
-        var values = input.read_span()
-        var result = False
-        var n = len(values)
+        output.write_ptr()[] = Scalar[DType.bool](
+            match_extent[Self.dtype, True](
+                input.read_ptr(), input.length, input.core_step
+            )
+            != 0
+        )
 
-        comptime if Self.dtype.is_floating_point():
-            comptime width = simd_width_of[Self.dtype]()
-            var pointer = values.unsafe_ptr()
-            var vector_end = n - (n % width)
-            for i in range(0, vector_end, width):
-                var block = pointer.unsafe_load[width=width](i)
-                if isnan(block).reduce_or():
-                    result = True
-                    break
-            if not result:
-                for i in range(vector_end, n):
-                    if isnan(pointer[unsafe_offset=i]):
-                        result = True
-                        break
-        else:
-            # Integer values cannot be NaN.
-            result = False
+    @staticmethod
+    def preferred_batch_multiple() -> Int:
+        return simd_width_of[
+            Self.dtype
+        ]() if Self.dtype.is_floating_point() else 0
 
-        output.write_span()[0] = Scalar[DType.bool](result)
+    @always_inline
+    def run_batch[N: Int](mut self, batch: CoreBatch[Self.Signature, N]) -> Int:
+        var input, output = batch.first
+        var cores = batch.adjacent_tiles(
+            simd_width_of[Self.dtype](), input.core_step, output.length
+        )
+        if cores == 0:
+            return 0
+        return predicate_interleaved[Self.dtype, True](input, output, cores)

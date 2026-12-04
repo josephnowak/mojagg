@@ -1,31 +1,38 @@
 """Grouped NaN-aware first and last kernels."""
 
 from std.math import isnan
-from std.sys.info import simd_width_of
 
-from mojagg.core.vectorize import vectorize_no_evl
 from mojagg.core.preallocated import Preallocated
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
+    OutputInit,
 )
-from mojagg.groupby.group_kernel import GroupKernel
+from mojagg.drivers.guvectorize_spec import GUFuncKernel
+from mojagg.groupby.group_schedule import GroupSchedule
 
 
-struct GroupNanFirst[
+struct GroupNanFirstLast[
     value_t: DType,
     label_t: DType,
-](GroupKernel, ImplicitlyCopyable):
-    """Write the first valid value observed by each group."""
+    backward: Bool,
+](GUFuncKernel, ImplicitlyCopyable):
+    """Write the nearest valid value from the selected end of each core."""
 
+    comptime Schedule = GroupSchedule
     comptime Signature = Tuple[
-        GUTensor[Self.value_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.label_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.value_t, True, CoreSpec[Dim[1]]],
+        CoreView[Self.value_t, False, CoreSpec[Flat[Dim[0]]], True],
+        CoreView[Self.label_t, False, CoreSpec[Flat[Dim[0]]], True],
+        CoreView[Self.value_t, True, CoreSpec[Dim[1]]],
     ]
 
     var seen: Preallocated[DType.bool]
+
+    @staticmethod
+    def output_init(index: Int) -> OutputInit:
+        return OutputInit.NAN_OR_ZERO
 
     def __init__(out self):
         self.seen = Preallocated[DType.bool]()
@@ -35,101 +42,43 @@ struct GroupNanFirst[
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):
-        var value_input = tensors[0]
-        var label_input = tensors[1]
-        var output = tensors[2]
-        var values = value_input.read_span()
-        var labels = label_input.read_span()
-        var destination = output.write_span()
+        var values, labels, output = tensors
+        var remaining = output.length
+        var n = values.length
+        if remaining == 0 or n == 0:
+            return
 
-        comptime width = 2
-        var value_ptr = values.unsafe_ptr()
-        var label_ptr = labels.unsafe_ptr()
-        var destination_ptr = destination.unsafe_ptr()
-        var seen_ptr = self.seen.get_ptr(len(destination), False)
+        var value_ptr = values.read_ptr()
+        var label_ptr = labels.read_ptr()
+        var destination = output.write_ptr()
+        var seen = self.seen.get_ptr(remaining, False)
+        var label_offset = 0
+        var label_step = labels.core_step
+        comptime if Self.backward:
+            label_offset = (n - 1) * label_step
+            label_step = -label_step
 
-        def step[
-            vector_width: Int
-        ](i: Int, _evl: Int) {
-            imm value_ptr,
-            imm label_ptr,
-            imm destination_ptr,
-            imm seen_ptr,
-        }:
-            var value_block = value_ptr.unsafe_load[width=vector_width](i)
-            var label_block = label_ptr.unsafe_load[width=vector_width](i)
-            comptime for lane in range(vector_width):
-                var label = Int(label_block[lane])
-                if label < 0:
+        for i in range(n):
+            var label = Int(label_ptr[unsafe_offset=label_offset])
+            label_offset += label_step
+            if label < 0 or seen[unsafe_offset=label]:
+                continue
+            var index = n - 1 - i if Self.backward else i
+            var value = value_ptr[unsafe_offset=index * values.core_step]
+            comptime if Self.value_t.is_floating_point():
+                if isnan(value):
                     continue
-                comptime if Self.value_t.is_floating_point():
-                    if isnan(value_block[lane]):
-                        continue
-                if seen_ptr[unsafe_offset=label]:
-                    continue
-                destination_ptr[unsafe_offset=label] = value_block[lane]
-                seen_ptr[unsafe_offset=label] = True
-
-        vectorize_no_evl[width, unroll_factor=8](len(values), step)
-
-
-@fieldwise_init
-struct GroupNanLast[
-    value_t: DType,
-    label_t: DType,
-](GroupKernel, ImplicitlyCopyable):
-    """Write the last valid value observed by each group."""
-
-    comptime Signature = Tuple[
-        GUTensor[Self.value_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.label_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.value_t, True, CoreSpec[Dim[1]]],
-    ]
-
-    @always_inline
-    @staticmethod
-    def _update_lane(
-        destination: Pointer[mut=True, Scalar[Self.value_t], _],
-        label_value: Scalar[Self.label_t],
-        value: Scalar[Self.value_t],
-    ):
-        var label = Int(label_value)
-        comptime if Self.value_t.is_floating_point():
-            if isnan(value):
+            destination[unsafe_offset=label] = value
+            seen[unsafe_offset=label] = True
+            remaining -= 1
+            if remaining == 0:
                 return
-        # Cores are traversed in order, so the final store wins; empty groups
-        # keep the initialized identity.
-        destination[unsafe_offset=label] = value
 
-    @always_inline
-    def __call__(mut self, tensors: Self.Signature):
-        var value_input, label_input, output = tensors
-        var values = value_input.read_span()
-        var labels = label_input.read_span()
-        var destination = output.write_span()
 
-        comptime width = 2
-        var value_ptr = values.unsafe_ptr()
-        var label_ptr = labels.unsafe_ptr()
-        var destination_ptr = destination.unsafe_ptr()
+comptime GroupNanFirst[value_t: DType, label_t: DType] = GroupNanFirstLast[
+    value_t, label_t, False
+]
 
-        def step[
-            vector_width: Int
-        ](i: Int, _evl: Int) {
-            imm value_ptr,
-            imm label_ptr,
-            imm destination_ptr,
-        }:
-            var value_block = value_ptr.unsafe_load[width=vector_width](i)
-            var label_block = label_ptr.unsafe_load[width=vector_width](i)
-            comptime for lane in range(vector_width):
-                var label = label_block[lane]
-                if label < 0:
-                    continue
-                Self._update_lane(
-                    destination_ptr,
-                    label,
-                    value_block[lane],
-                )
-
-        vectorize_no_evl[width, unroll_factor=8](len(values), step)
+comptime GroupNanLast[value_t: DType, label_t: DType] = GroupNanFirstLast[
+    value_t, label_t, True
+]

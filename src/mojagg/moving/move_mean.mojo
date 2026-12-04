@@ -7,7 +7,7 @@ from mojagg.core.numeric import nan_or_zero
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    CoreView,
     GUFuncKernel,
 )
 
@@ -55,8 +55,8 @@ struct MoveMeanKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """SIMD ``(n) -> (n)`` trailing moving mean."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var window: Int

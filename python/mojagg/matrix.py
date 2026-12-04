@@ -2,23 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import numpy as np
 
 from mojagg import _native
 from mojagg.config import get_config
-
-_COV_KERNELS = {
-    np.dtype(np.float64): _native.nancovmatrix_f64,
-    np.dtype(np.float32): _native.nancovmatrix_f32,
-}
-
-_CORR_KERNELS = {
-    np.dtype(np.float64): _native.nancorrmatrix_f64,
-    np.dtype(np.float32): _native.nancorrmatrix_f32,
-}
 
 
 def _normalize_matrix_axes(axis, ndim: int, func_name: str) -> tuple[int, int]:
@@ -34,7 +23,6 @@ def _normalize_matrix_axes(axis, ndim: int, func_name: str) -> tuple[int, int]:
 
 def _matrix_func(
     arr: Any,
-    is_corr: bool,
     func_name: str,
     axis=None,
 ) -> np.ndarray:
@@ -56,19 +44,10 @@ def _matrix_func(
         else:
             raise TypeError(f"Unsupported dtype for matrix operation: {orig_dtype}")
         a = a.astype(target_dtype)
-    else:
-        target_dtype = orig_dtype
 
     axes = _normalize_matrix_axes(axis, a.ndim, func_name)
 
-    cfg = get_config()
-    workers = cfg.threads if cfg.threads > 0 else (os.cpu_count() or 4)
-    threshold = cfg.parallel_threshold
-    min_groups = cfg.parallel_min_groups
-
-    kernel_dict = _CORR_KERNELS if is_corr else _COV_KERNELS
-    kernel = kernel_dict[target_dtype]
-    return kernel(a, axes, threshold, workers, min_groups)
+    return getattr(_native.nanfuncs, func_name)((a,), (axes,), (), get_config())
 
 
 def nancovmatrix(a: Any, axis=None) -> np.ndarray:
@@ -86,7 +65,6 @@ def nancovmatrix(a: Any, axis=None) -> np.ndarray:
     """
     return _matrix_func(
         a,
-        is_corr=False,
         func_name="nancovmatrix",
         axis=axis,
     )
@@ -107,7 +85,6 @@ def nancorrmatrix(a: Any, axis=None) -> np.ndarray:
     """
     return _matrix_func(
         a,
-        is_corr=True,
         func_name="nancorrmatrix",
         axis=axis,
     )

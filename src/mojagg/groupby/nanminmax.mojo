@@ -12,9 +12,12 @@ from mojagg.core.vectorize import vectorize_no_evl
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
+    OutputInit,
 )
-from mojagg.groupby.group_kernel import GroupKernel
+from mojagg.drivers.guvectorize_spec import GUFuncKernel
+from mojagg.groupby.group_schedule import GroupSchedule
 
 
 @fieldwise_init
@@ -22,14 +25,19 @@ struct GroupNanMinMax[
     value_t: DType,
     label_t: DType,
     is_max: Bool,
-](GroupKernel, ImplicitlyCopyable):
+](GUFuncKernel, ImplicitlyCopyable):
     """Update preinitialized group extrema with valid values."""
 
+    comptime Schedule = GroupSchedule
     comptime Signature = Tuple[
-        GUTensor[Self.value_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.label_t, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.value_t, True, CoreSpec[Dim[1]]],
+        CoreView[Self.value_t, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.label_t, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.value_t, True, CoreSpec[Dim[1]]],
     ]
+
+    @staticmethod
+    def output_init(index: Int) -> OutputInit:
+        return OutputInit.NAN_OR_MIN if Self.is_max else OutputInit.NAN_OR_MAX
 
     @always_inline
     @staticmethod

@@ -54,6 +54,15 @@ def _assert_matches_numbagg(values, quantiles, **kwargs):
     np.testing.assert_allclose(actual, expected, equal_nan=True)
 
 
+def test_parallel_quantiles_reuse_workspace_with_input_scratch():
+    values = _random_values(6 * 4097, nan_fraction=0.25, shape=(6, 4097))
+    values[2] = np.nan
+    values[4, 1::2] = 100
+    quantiles = np.linspace(0, 1, 9)[::-2]
+    with mojagg.config(threads=3, parallel_threshold=0, parallel_min_groups=1):
+        _assert_matches_numbagg(values[:, ::-2], quantiles, axis=-1)
+
+
 @pytest.mark.parametrize("length", [SHORT, 2048, SMALL_TIER, MEDIUM_TIER])
 @pytest.mark.parametrize(
     "quantiles",
@@ -121,6 +130,17 @@ def test_unsorted_quantiles_match_numbagg():
     values = _random_values(SMALL_TIER, seed=17)
 
     _assert_matches_numbagg(values, [0.9, 0.1, 0.5, 0.2])
+
+
+@pytest.mark.parametrize("step", [2, -2, 0])
+def test_quantile_operand_with_nonunit_stride(step):
+    values = _random_values(4 * SMALL_TIER, nan_fraction=0.2, shape=(4, SMALL_TIER))
+    if step == 0:
+        quantiles = np.broadcast_to(np.float64(0.25), (4,))
+    else:
+        quantiles = np.linspace(0.0, 1.0, 8)[::step]
+    assert quantiles.strides == (step * quantiles.itemsize,)
+    _assert_matches_numbagg(values, quantiles, axis=-1)
 
 
 def test_nan_quantiles_match_numbagg():

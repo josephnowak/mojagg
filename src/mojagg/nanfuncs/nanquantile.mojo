@@ -1,24 +1,25 @@
 """NaN quantile/median operation for the guvectorize driver.
 
-The driver gives this operation a worker-local contiguous input scratch area.
-Sorting is allowed to mutate that private area while all outputs are still
-written directly to the caller's contiguous output tensor.
+The driver reserves worker-local storage for compacted values and order indices.
+Sorting mutates that storage, not the borrowed input.
 """
 
 from std.builtin.sort import partition, sort
 from std.collections import Span
 from std.collections import Array
 from std.math import isinf, isnan, min
-from std.memory import alloc, dealloc
-from std.memory.alloc import Allocation, Layout
 from std.sys import size_of
 
 from mojagg.core.numeric import nan_or_zero
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
     GUFuncKernel,
+    GUFuncSchedule,
+    GUVectorizePlan,
+    align_up_64,
 )
 
 
@@ -172,96 +173,80 @@ def multi_select[
         push(mid + 1, k_end, k + 1, hi)
 
 
+struct QuantileSchedule(GUFuncSchedule):
+    @staticmethod
+    def work[N: Int](plan: GUVectorizePlan[N]) -> Int:
+        var n = plan.operands[0].core_length
+        var q = plan.operands[1].core_length
+        if q <= 1:
+            return n if q == 1 else 0
+        var levels = 0
+        var remaining = n
+        while remaining > 0:
+            levels += 1
+            remaining >>= 1
+        return n * levels
+
+
 struct NanQuantileKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """Selection- or sort-based quantiles over one prepared core span."""
 
+    comptime Quantiles = CoreView[
+        DType.float64, False, CoreSpec[Dim[QUANTILE_DIM]], True
+    ]
     comptime Signature = Tuple[
-        GUTensor[
+        CoreView[
             Self.dtype,
             False,
-            CoreSpec[Dim[0]],
+            CoreSpec[Flat[Dim[0]]],
         ],
-        GUTensor[
+        Self.Quantiles,
+        CoreView[
             Self.dtype,
             True,
             CoreSpec[Dim[QUANTILE_DIM]],
         ],
     ]
+    comptime Schedule = QuantileSchedule
 
-    var q_addr: Int
-    var num_q: Int
-    var workspace: Allocation[Scalar[Self.dtype]]
-    var workspace_capacity: Int
-    var index_workspace: Allocation[Int64]
+    var workspace: Int
 
-    def __init__(out self, q_addr: Int, num_q: Int):
-        self.q_addr = q_addr
-        self.num_q = num_q
-        # A zero-size allocation gives the copyable operation a valid owned
-        # allocation while reserving element storage lazily on first apply.
-        self.workspace = alloc(Layout[Scalar[Self.dtype]](count=0))
-        self.workspace_capacity = 0
-        # Every quantile contributes a floor and a ceil rank; the list is
-        # sized once here so no core allocates while selecting.
-        self.index_workspace = alloc(Layout[Int64](count=2 * num_q))
+    def __init__(out self):
+        self.workspace = 0
 
-    def __init__(out self, *, copy: Self):
-        self.q_addr = copy.q_addr
-        self.num_q = copy.num_q
-        # Worker copies start with independent operation-private workspace.
-        self.workspace = alloc(Layout[Scalar[Self.dtype]](count=0))
-        self.workspace_capacity = 0
-        self.index_workspace = alloc(Layout[Int64](count=2 * copy.num_q))
-
-    def __deinit__(deinit self):
-        dealloc(self.workspace^)
-        dealloc(self.index_workspace^)
-
+    @staticmethod
     @always_inline
-    def ensure_workspace(mut self, count: Int):
-        if count > self.workspace_capacity:
-            dealloc(self.workspace^)
-            self.workspace = alloc(Layout[Scalar[Self.dtype]](count=count))
-            self.workspace_capacity = count
+    def value_bytes(n: Int) -> Int:
+        return align_up_64(n * size_of[Scalar[Self.dtype]]())
 
-    @always_inline
-    def workspace_ptr(
-        mut self,
-    ) -> Pointer[mut=True, Scalar[Self.dtype], MutUntrackedOrigin]:
-        return Pointer[
-            mut=True,
-            Scalar[Self.dtype],
-            MutUntrackedOrigin,
-        ](unsafe_from_address=Int(self.workspace.unsafe_ptr()))
+    @staticmethod
+    def workspace_bytes[N: Int](plan: GUVectorizePlan[N]) -> Int:
+        var n = plan.operands[0].core_length
+        var q = plan.operands[1].core_length
+        if n == 0 or q == 0:
+            return 0
+        var index_bytes = 2 * q * size_of[Int64]() if q > 1 else 0
+        return Self.value_bytes(n) + index_bytes
 
-    @always_inline
-    def workspace_base(self) -> Int:
-        return Int(self.workspace.unsafe_ptr())
-
-    @always_inline
-    def index_base(self) -> Int:
-        return Int(self.index_workspace.unsafe_ptr())
-
-    @always_inline
-    def q_ptr(self) -> Pointer[mut=False, Float64, MutAnyOrigin]:
-        return Pointer[mut=False, Float64, MutAnyOrigin](
-            unsafe_from_address=self.q_addr
-        )
+    def bind_workspace(mut self, address: Int):
+        self.workspace = address
 
     def _compute_quantiles(
         self,
         buf_base: Int,
+        input_length: Int,
         valid_count: Int,
+        quantiles: Self.Quantiles,
         out_ptr: Pointer[mut=True, Scalar[Self.dtype], _],
     ):
         var buf = value_pointer[Self.dtype](buf_base, 0)
         if valid_count == 0:
-            for m in range(self.num_q):
+            for m in range(quantiles.length):
                 out_ptr[unsafe_offset=m] = nan_or_zero[Self.dtype]()
             return
 
-        var q_p = self.q_ptr()
-        if self.num_q == 1:
+        var q_p = quantiles.read_ptr()
+        if quantiles.length == 1:
             var q = q_p[unsafe_offset=0]
             if isnan(q):
                 out_ptr[unsafe_offset=0] = nan_or_zero[Self.dtype]()
@@ -288,17 +273,17 @@ struct NanQuantileKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
                 )
             return
 
-        if self.num_q == 0:
+        if quantiles.length == 0:
             return
 
         # NaNs were compacted out by apply, so the order statistics can be
         # taken from the whole valid span.  Collect the floor and ceil ranks
         # first: their count decides whether selecting those few positions
         # beats ordering everything.
-        var index_base = self.index_base()
+        var index_base = buf_base + Self.value_bytes(input_length)
         var index_count = 0
-        for m in range(self.num_q):
-            var q = q_p[unsafe_offset=m]
+        for m in range(quantiles.length):
+            var q = q_p[unsafe_offset=m * quantiles.core_step]
             if isnan(q):
                 continue
             var rank = Float64(valid_count - 1) * q
@@ -315,8 +300,8 @@ struct NanQuantileKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
         else:
             sort(Span(unsafe_ptr=buf, length=valid_count))
 
-        for m in range(self.num_q):
-            var q = q_p[unsafe_offset=m]
+        for m in range(quantiles.length):
+            var q = q_p[unsafe_offset=m * quantiles.core_step]
             if isnan(q):
                 out_ptr[unsafe_offset=m] = nan_or_zero[Self.dtype]()
             else:
@@ -335,10 +320,16 @@ struct NanQuantileKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):
-        var input, output = tensors
+        var input, quantiles, output = tensors
+        if quantiles.length == 0:
+            return
+        if input.length == 0:
+            var result = output.write_span()
+            for i in range(len(result)):
+                result[i] = nan_or_zero[Self.dtype]()
+            return
         var source = input.read_span()
-        self.ensure_workspace(len(source))
-        var scratch = self.workspace_ptr()
+        var scratch = value_pointer[Self.dtype](self.workspace, 0)
         var valid_count = 0
         for i in range(len(source)):
             var value = source.unsafe_ptr()[unsafe_offset=i]
@@ -346,7 +337,9 @@ struct NanQuantileKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
                 scratch[unsafe_offset=valid_count] = value
                 valid_count += 1
         self._compute_quantiles(
-            self.workspace_base(),
+            self.workspace,
+            input.length,
             valid_count,
+            quantiles,
             output.write_span().unsafe_ptr(),
         )
