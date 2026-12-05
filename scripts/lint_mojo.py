@@ -2,7 +2,7 @@
 
 There is no real Mojo linter yet (the compiler catches type/safety errors and
 `mojo format` handles style). This script enforces PROJECT conventions that the
-compiler cannot: the performance rules in .claude/skills/mojagg/SKILL.md §3.
+compiler cannot: the performance rules in .claude/skills/mojagg/SKILL.md.
 
 It is intentionally simple regex-based checking. When the Mojo ecosystem ships
 a proper linter, replace this.
@@ -28,7 +28,7 @@ KERNEL_RULES = [
 ]
 
 # Files where the kernel rules apply.
-KERNEL_DIRS = ("nanfuncs", "groupby", "rolling", "fill", "drivers", "core")
+KERNEL_DIRS = ("nanfuncs", "groupby", "moving", "drivers", "core")
 
 
 def _is_kernel_file(path: Path) -> bool:

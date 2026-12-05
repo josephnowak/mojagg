@@ -1,0 +1,5 @@
+include README.md LICENSE pixi.toml
+recursive-include src *.mojo
+recursive-include scripts *.py
+recursive-include tests *.py *.mojo
+global-exclude *.so *.pyd *.dylib

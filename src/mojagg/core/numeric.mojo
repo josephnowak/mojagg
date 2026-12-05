@@ -16,6 +16,10 @@ def _dtype_name[dtype: DType]() -> String:
         return "int64"
     elif dtype == DType.int32:
         return "int32"
+    elif dtype == DType.uint64:
+        return "uint64"
+    elif dtype == DType.uint32:
+        return "uint32"
     elif dtype == DType.bool:
         return "bool"
     else:

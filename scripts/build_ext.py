@@ -4,31 +4,109 @@ Compiles each src/mojagg/python/<name>.mojo binding into a shared library and
 places it where `mojagg._native` can import it (next to the Python package).
 
 Usage:
-    pixi run build-ext            # build all bindings
-    pixi run build-wheel          # build + package a wheel (future)
+    pixi run build-ext            # rebuild out-of-date bindings
+    pixi run build-ext --force    # invoke the compiler for every binding
+    pixi run build-wheel          # build + package a wheel
 """
 
 from __future__ import annotations
 
 import concurrent.futures
-import contextlib
+import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
+from hashlib import sha256
 from pathlib import Path
+from time import perf_counter
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 BINDINGS_DIR = SRC / "mojagg" / "python"
 OUT_DIR = ROOT / "python" / "mojagg"  # where _native.py looks first
+STAMP_DIR = ROOT / "build" / "mojagg-native"
 
 EXT_SUFFIX = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
 
 # Binding modules to compile (one per family).
 BINDINGS = ["nanfuncs_native", "groupby_native", "moving_native"]
+FAMILIES = {name.removesuffix("_native"): name for name in BINDINGS}
+FAMILY_REFERENCES = {key.encode(): name for key, name in FAMILIES.items()}
+FAMILY_REFERENCES.update({name.encode(): name for name in BINDINGS})
+FAMILY_TOKEN = re.compile(rb"\b(?:" + b"|".join(FAMILY_REFERENCES) + rb")\b")
+MOJO_SOURCE_SUFFIXES = {".mojo", ".\U0001f525"}
+MOJO_INPUT_SUFFIXES = MOJO_SOURCE_SUFFIXES | {".mojopkg", ".mojoc"}
+LINKER_ENV = {
+    "LIBRARY_PATH",
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "SDKROOT",
+    "MACOSX_DEPLOYMENT_TARGET",
+}
+
+
+def _fingerprint(value: object) -> str:
+    return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _source_fingerprints() -> dict[str, str] | None:
+    shared: dict[str, str] = {}
+    per_binding: dict[str, dict[str, str]] = {name: {} for name in BINDINGS}
+    include_all = False
+    for path in SRC.rglob("*"):
+        if path.is_symlink() and path.is_dir():
+            return None  # rglob does not scan sources in symlinked directories.
+        suffix = path.suffix
+        if suffix not in MOJO_INPUT_SUFFIXES or not path.is_file():
+            continue
+        relative = path.relative_to(SRC)
+        name = None
+        if len(relative.parts) >= 3 and relative.parts[0] == "mojagg":
+            name = FAMILIES.get(relative.parts[1])
+            if path.parent == BINDINGS_DIR and path.stem in BINDINGS:
+                name = path.stem
+        data = path.read_bytes()
+        sources = shared if name is None else per_binding[name]
+        sources[relative.as_posix()] = sha256(data).hexdigest()
+        # Mojo does not emit a depfile. Keep the family boundary only when no
+        # file mentions another family's module name and no imports are opaque.
+        if suffix not in MOJO_SOURCE_SUFFIXES or any(
+            FAMILY_REFERENCES[token] != name for token in FAMILY_TOKEN.findall(data)
+        ):
+            include_all = True
+
+    if include_all:
+        for sources in per_binding.values():
+            shared.update(sources)
+        return dict.fromkeys(BINDINGS, _fingerprint(shared))
+    return {name: _fingerprint(shared | sources) for name, sources in per_binding.items()}
+
+
+def _toolchain_fingerprint(mojo_exe: str) -> str:
+    compiler = Path(mojo_exe).resolve()
+    stat = compiler.stat()
+    version = subprocess.check_output([mojo_exe, "--version"], cwd=ROOT, text=True).strip()
+    lock = ROOT / "pixi.lock"
+    return _fingerprint(
+        {
+            "compiler": [str(compiler), stat.st_size, stat.st_mtime_ns, version],
+            "python": [sys.executable, sys.version, EXT_SUFFIX],
+            "platform": [platform.system(), platform.machine()],
+            "recipe": sha256(Path(__file__).read_bytes()).hexdigest(),
+            "lock": sha256(lock.read_bytes()).hexdigest() if lock.is_file() else None,
+            "env": {
+                name: value
+                for name, value in os.environ.items()
+                if name != "MODULAR_CACHE_DIR"
+                and (name.startswith(("MOJO_", "MODULAR_")) or name in LINKER_ENV)
+            },
+        }
+    )
 
 
 def get_target_mcpu() -> str | None:
@@ -82,15 +160,7 @@ def mojo() -> str:
     raise SystemExit("mojo toolchain not found on PATH; run inside pixi env")
 
 
-def build_binding(
-    name: str,
-    mojo_exe: str,
-    mcpu: str | None = None,
-    out_name: str | None = None,
-) -> Path:
-    src = BINDINGS_DIR / f"{name}.mojo"
-    target_name = out_name or name
-    out = OUT_DIR / f"{target_name}{EXT_SUFFIX}"
+def _compiler_args(mojo_exe: str, mcpu: str | None, binding: str) -> list[str]:
     cmd = [
         mojo_exe,
         "build",
@@ -100,27 +170,57 @@ def build_binding(
         str(SRC),
         "-O3",
     ]
+    if binding == "moving_native":
+        # Rolling moments require separately rounded products. On ARM, a
+        # fused subtract can turn a zero variance into a nonzero residual.
+        cmd.extend(["--fp-mode", "contract=off"])
     if mcpu:
         cmd.extend(["--mcpu", mcpu])
-    cmd.extend(
-        [
-            "-o",
-            str(out),
-            str(src),
-        ]
-    )
-    print("build:", " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=ROOT, check=True)
-    return out
+    return cmd
+
+
+def _stamp_path(out: Path) -> Path:
+    return STAMP_DIR / f"{out.name}.key"
+
+
+def _is_current(out: Path, key: str) -> bool:
+    try:
+        recorded = _stamp_path(out).read_text(encoding="ascii").split()
+        if len(recorded) != 2 or recorded[0] != key:
+            return False
+        data = out.read_bytes()
+    except (FileNotFoundError, UnicodeDecodeError):
+        return False
+    return bool(data) and sha256(data).hexdigest() == recorded[1]
+
+
+def build_binding(args: list[str], src: Path, out: Path, key: str) -> None:
+    start = perf_counter()
+    # Do not let a failed build replace a working extension or its build key.
+    with tempfile.TemporaryDirectory(prefix=".mojagg-build-", dir=OUT_DIR) as temp:
+        candidate = Path(temp) / out.name
+        cmd = [*args, "-o", str(candidate), str(src)]
+        print("build:", " ".join(cmd), flush=True)
+        subprocess.run(cmd, cwd=ROOT, check=True)
+        data = candidate.read_bytes()
+        if not data:
+            raise RuntimeError(f"Mojo produced an empty extension: {out.name}")
+        with tempfile.TemporaryDirectory(dir=STAMP_DIR) as stamp_temp:
+            stamp = Path(stamp_temp) / "key"
+            stamp.write_text(f"{key} {sha256(data).hexdigest()}\n", encoding="ascii")
+            candidate.replace(out)
+            stamp.replace(_stamp_path(out))
+    print(f"built: {out.name} ({perf_counter() - start:.2f} s)", flush=True)
 
 
 def main() -> int:
+    start = perf_counter()
+    force = "--force" in sys.argv
     wheel = "--wheel" in sys.argv
     all_targets = "--all-targets" in sys.argv or os.environ.get("MOJAGG_ALL_TARGETS") == "1"
     explicit_mcpu = parse_mcpu_arg()
     mcpu = explicit_mcpu or get_target_mcpu()
     exe = mojo()
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     machine = platform.machine().lower()
     # Multi-target compilation for x86_64 when packaging wheels or explicitly requested:
@@ -133,13 +233,7 @@ def main() -> int:
         and os.environ.get("MOJAGG_TARGET_CPU") is None
     )
 
-    for name in BINDINGS:
-        # Clean stale shared libraries from other Python versions before building.
-        for old_so in (*OUT_DIR.glob(f"{name}*.so"), *OUT_DIR.glob(f"{name}*.dylib")):
-            with contextlib.suppress(OSError):
-                old_so.unlink()
-
-    jobs: list[tuple[str, str | None, str | None]] = [(name, mcpu, None) for name in BINDINGS]
+    jobs = [(name, mcpu, name) for name in BINDINGS]
     if should_build_multi_target:
         jobs.extend((name, "x86-64-v4", f"{name}_v4") for name in BINDINGS)
 
@@ -149,21 +243,45 @@ def main() -> int:
         raise SystemExit("MOJAGG_BUILD_JOBS must be a positive integer") from exc
     if max_workers < 1:
         raise SystemExit("MOJAGG_BUILD_JOBS must be a positive integer")
-    max_workers = min(max_workers, len(jobs))
 
-    print(f"building {len(jobs)} native extensions with {max_workers} parallel jobs", flush=True)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {
-            pool.submit(build_binding, name, exe, target, out_name): out_name
-            for name, target, out_name in jobs
-        }
-        for future in concurrent.futures.as_completed(futures):
-            out_name = futures[future]
-            out = future.result()
-            if out_name:
-                print(f"built (AVX-512 variant): {out}")
-            else:
-                print("built:", out)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    STAMP_DIR.mkdir(parents=True, exist_ok=True)
+    outputs = {OUT_DIR / f"{out_name}{EXT_SUFFIX}" for _, _, out_name in jobs}
+    for name in BINDINGS:
+        # Old ABIs and unrequested v4 variants must not shadow the current build.
+        for suffix in (".so", ".dylib", ".pyd"):
+            for old in OUT_DIR.glob(f"{name}*{suffix}"):
+                if old not in outputs:
+                    old.unlink(missing_ok=True)
+                    _stamp_path(old).unlink(missing_ok=True)
+
+    source_keys = _source_fingerprints()
+    toolchain_key = _toolchain_fingerprint(exe)
+    pending = []
+    for name, target, out_name in jobs:
+        args = _compiler_args(exe, target, name)
+        src = BINDINGS_DIR / f"{name}.mojo"
+        out = OUT_DIR / f"{out_name}{EXT_SUFFIX}"
+        key = _fingerprint(
+            [toolchain_key, source_keys[name] if source_keys else None, args, str(src), str(out)]
+        )
+        # A host-selected target can change without changes to the flags.
+        if not force and source_keys and target not in (None, "native") and _is_current(out, key):
+            print(f"up to date: {out.name}", flush=True)
+        else:
+            pending.append((args, src, out, key))
+
+    if pending:
+        max_workers = min(max_workers, len(pending))
+        print(
+            f"building {len(pending)} native extensions with {max_workers} parallel jobs",
+            flush=True,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(build_binding, *job) for job in pending]
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
+    print(f"native extensions ready in {perf_counter() - start:.2f} s", flush=True)
 
     if wheel:
         dist_dir = ROOT / "dist"

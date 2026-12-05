@@ -128,12 +128,15 @@ def test_mean_unsupported_dtype(a):
         mojagg.nanmean(a)
 
 
-@pytest.mark.parametrize("dtype,suffix", [(np.float32, "f32"), (np.float64, "f64")])
-def test_mean_native_dtype_validation(dtype, suffix):
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_mean_native_dtype_validation(dtype):
     a = np.array([1, 2], dtype=dtype)
-    entry = getattr(_native, f"nanmean_{suffix}")
-    result = entry(a, _resolve_axes(None, a), 2**60)
+    entry = _native.nanfuncs.nanmean
+    cfg = mojagg.MojaggConfig(threads=1)
+    result = entry((a,), (_resolve_axes(None, a),), (), cfg)
     assert result.shape == ()
     assert result.dtype == dtype
-    with pytest.raises(Exception, match="expected dtype"):
-        entry(a.astype(np.int64), (0,), 2**60)
+    with pytest.raises(Exception, match="unsupported dtype int64"):
+        entry((a.astype(np.int64),), ((0,),), (), cfg)
+    with pytest.raises(Exception, match="expected native-endian dtype"):
+        entry((a.byteswap().view(a.dtype.newbyteorder("S")),), ((0,),), (), cfg)

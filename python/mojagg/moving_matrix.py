@@ -2,50 +2,19 @@
 
 from __future__ import annotations
 
-from operator import index
 from typing import Any
 
 import numpy as np
 
 from mojagg import _native
+from mojagg._ops import (
+    _min_weight,
+    _parse_window_min_count,
+    _prepare_alpha_dtype,
+    _prepare_moving_array,
+)
 from mojagg.config import get_config
 from mojagg.matrix import nancorrmatrix, nancovmatrix
-
-_MOVE_CORR_MATRIX_KERNELS = {
-    np.dtype(np.float64): _native.move_corrmatrix_f64,
-    np.dtype(np.float32): _native.move_corrmatrix_f32,
-}
-_MOVE_COV_MATRIX_KERNELS = {
-    np.dtype(np.float64): _native.move_covmatrix_f64,
-    np.dtype(np.float32): _native.move_covmatrix_f32,
-}
-_MOVE_EXP_NANCORR_MATRIX_KERNELS = {
-    np.dtype(np.float64): _native.move_exp_nancorrmatrix_f64,
-    np.dtype(np.float32): _native.move_exp_nancorrmatrix_f32,
-}
-_MOVE_EXP_NANCOV_MATRIX_KERNELS = {
-    np.dtype(np.float64): _native.move_exp_nancovmatrix_f64,
-    np.dtype(np.float32): _native.move_exp_nancovmatrix_f32,
-}
-
-_SUPPORTED_MOVE_MATRIX_DTYPES = ", ".join(str(dtype) for dtype in _MOVE_COV_MATRIX_KERNELS)
-
-
-def _prepare_matrix_array(a: Any, op: str) -> np.ndarray:
-    """Prepare a matrix input for a float kernel."""
-
-    a_arr = np.asarray(a)
-    if not a_arr.dtype.isnative:
-        a_arr = a_arr.byteswap().view(a_arr.dtype.newbyteorder("="))
-    if a_arr.dtype == np.dtype(np.float16):
-        a_arr = a_arr.astype(np.float32)
-    if a_arr.dtype in _MOVE_COV_MATRIX_KERNELS:
-        return a_arr
-    if np.issubdtype(a_arr.dtype, np.integer) or np.issubdtype(a_arr.dtype, np.bool_):
-        return a_arr.astype(np.float64)
-    raise TypeError(
-        f"{op} does not support dtype {a_arr.dtype}; supported: {_SUPPORTED_MOVE_MATRIX_DTYPES}"
-    )
 
 
 def _matrix_shape_error(a: np.ndarray, op: str) -> None:
@@ -53,18 +22,7 @@ def _matrix_shape_error(a: np.ndarray, op: str) -> None:
         raise ValueError(f"{op} requires at least a 2D array with shape (..., obs, vars).")
 
 
-def _parse_window_min_count(window: Any, min_count: Any) -> tuple[int, int]:
-    window_int = index(window)
-    if min_count is None:
-        min_count_int = window_int
-    else:
-        min_count_int = index(min_count)
-        if min_count_int < 0:
-            raise ValueError(f"min_count must be positive: {min_count_int}")
-    return window_int, min_count_int
-
-
-def _validate_window(a: np.ndarray, window: int, op: str) -> None:
+def _validate_window(a: np.ndarray, window: int) -> None:
     if not 0 < window <= a.shape[-2]:
         raise ValueError(f"window not in valid range: {window}")
 
@@ -83,19 +41,7 @@ def _prepare_matrix_alpha(
     broadcasting to the gufunc planner.
     """
 
-    alpha_arr = np.asarray(alpha)
-    if not alpha_arr.dtype.isnative:
-        alpha_arr = alpha_arr.byteswap().view(alpha_arr.dtype.newbyteorder("="))
-    if alpha_arr.dtype == np.dtype(np.float16):
-        alpha_arr = alpha_arr.astype(np.float32)
-    if not np.issubdtype(alpha_arr.dtype, np.number) or np.issubdtype(
-        alpha_arr.dtype, np.complexfloating
-    ):
-        raise TypeError(
-            f"{op} alpha does not support dtype {alpha_arr.dtype}; "
-            f"supported: {_SUPPORTED_MOVE_MATRIX_DTYPES}"
-        )
-    alpha_arr = alpha_arr.astype(dtype, copy=False)
+    alpha_arr = _prepare_alpha_dtype(alpha, dtype, op)
 
     batch_shape = shape[:-2]
     observation_shape = batch_shape + (shape[-2],)
@@ -133,19 +79,17 @@ def _move_matrix(
     window: Any,
     min_count: Any,
     op: str,
-    kernels: dict[np.dtype, Any],
 ) -> np.ndarray:
     values = np.asarray(a)
     _matrix_shape_error(values, op)
     window_int, min_count_int = _parse_window_min_count(window, min_count)
-    _validate_window(values, window_int, op)
-    values = _prepare_matrix_array(values, op)
+    _validate_window(values, window_int)
+    values = _prepare_moving_array(values, op)
     axes = (values.ndim - 2, values.ndim - 1)
-    result = kernels[values.dtype](
-        values,
-        axes,
-        window_int,
-        min_count_int,
+    result = getattr(_native.moving, op)(
+        (values,),
+        (axes,),
+        (window_int, min_count_int),
         get_config(),
     )
     if window_int == values.shape[-2] and min_count_int == window_int:
@@ -163,22 +107,16 @@ def _move_exp_matrix(
     *,
     min_weight: Any,
     op: str,
-    kernels: dict[np.dtype, Any],
 ) -> np.ndarray:
     values = np.asarray(a)
     _matrix_shape_error(values, op)
-    values = _prepare_matrix_array(values, op)
+    values = _prepare_moving_array(values, op)
     alpha_arr = _prepare_matrix_alpha(alpha, values.shape, values.dtype, op)
-    try:
-        min_weight_float = float(min_weight)
-    except (TypeError, ValueError):
-        raise TypeError(f"{op} min_weight must be a real number") from None
     axes = (values.ndim - 2, values.ndim - 1)
-    return kernels[values.dtype](
-        values,
-        alpha_arr,
-        axes,
-        min_weight_float,
+    return getattr(_native.moving, op)(
+        (values, alpha_arr),
+        (axes, axes),
+        (_min_weight(min_weight, op),),
         get_config(),
     )
 
@@ -196,7 +134,6 @@ def move_corrmatrix(
         window=window,
         min_count=min_count,
         op="move_corrmatrix",
-        kernels=_MOVE_CORR_MATRIX_KERNELS,
     )
 
 
@@ -213,7 +150,6 @@ def move_covmatrix(
         window=window,
         min_count=min_count,
         op="move_covmatrix",
-        kernels=_MOVE_COV_MATRIX_KERNELS,
     )
 
 
@@ -230,7 +166,6 @@ def move_exp_nancorrmatrix(
         alpha,
         min_weight=min_weight,
         op="move_exp_nancorrmatrix",
-        kernels=_MOVE_EXP_NANCORR_MATRIX_KERNELS,
     )
 
 
@@ -247,7 +182,6 @@ def move_exp_nancovmatrix(
         alpha,
         min_weight=min_weight,
         op="move_exp_nancovmatrix",
-        kernels=_MOVE_EXP_NANCOV_MATRIX_KERNELS,
     )
 
 

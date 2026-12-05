@@ -1,6 +1,5 @@
 """NaN-aware first-occurrence argmin and argmax operations."""
 
-from std.algorithm import vectorize
 from std.collections import Span
 from std.sys.info import simd_width_of
 
@@ -13,7 +12,8 @@ from mojagg.core.numeric import (
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    Flat,
+    CoreView,
     GUFuncKernel,
 )
 
@@ -108,8 +108,8 @@ struct NanArgExtrema[
     comptime value_dtype = Self.dtype
     comptime out_dtype = DType.int64
     comptime Signature = Tuple[
-        GUTensor[Self.value_dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.out_dtype, True, CoreSpec[]],
+        CoreView[Self.value_dtype, False, CoreSpec[Flat[Dim[0]]]],
+        CoreView[Self.out_dtype, True, CoreSpec[]],
     ]
 
     @always_inline

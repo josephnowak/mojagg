@@ -6,6 +6,7 @@ import pytest
 import mojagg
 from mojagg import _native
 from mojagg._reduce import _resolve_axes
+from mojagg.config import MojaggConfig
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -71,8 +72,8 @@ def test_multi_output_independence(dtype, threshold, strided):
     if strided:
         a = a[:, :, ::2]
     axes = _resolve_axes((0, 2), a)
-    suffix = np.dtype(dtype).name.replace("float", "f").replace("int", "i")
-    result = getattr(_native, f"allnan_{suffix}")(a, axes, threshold)
+    cfg = MojaggConfig(threads=3, parallel_threshold=threshold)
+    result = _native.nanfuncs.allnan((a,), (axes,), (), cfg)
     np.testing.assert_array_equal(result, np.isnan(a).all(axis=(0, 2)))
 
 

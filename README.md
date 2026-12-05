@@ -12,10 +12,11 @@ NaN-aware reductions, grouped operations, rolling windows, and matrix statistics
 
 `mojagg` is a high-performance numerical library that provides a drop-in, compiled alternative to [numbagg](https://github.com/numbagg/numbagg). It implements fast, NaN-aware reductions, grouped aggregations, rolling windows, and matrix statistics written in [Mojo](https://www.modular.com/mojo) and compiled ahead-of-time (AOT) into a native extension.
 
-- **100% numbagg compatibility:** Identical function names, keyword signatures, and NaN/NaT semantics validated against numbagg's test suite.
+- **numbagg-compatible API:** Familiar function names, keyword signatures, and missing-value behavior, tested against numbagg. See the dtype notes below for documented differences.
 - **Zero JIT compilation latency:** Kernels are pre-compiled into native machine code. Unlike Numba, there is no first-call compilation delay.
 - **Python-first distribution:** Distributed as standard binary wheels (`pip install mojagg`). End users do not need Mojo or a local compiler toolchain installed.
 - **Drop-in registration:** Seamlessly integrates with [xarray](https://github.com/pydata/xarray) and existing numbagg pipelines via `mojagg.register()` or `mojagg.patch()`.
+- **[See benchmark results](#benchmark-results--analysis):** Compare mojagg with numbagg by operation and workload, including inputs up to 3 GiB.
 
 ---
 
@@ -52,9 +53,10 @@ pip install mojagg
 ```
 
 ### Requirements
-- Python `>= 3.10`
+- Python 3.10–3.15 are covered by the CI and release build matrices.
 - NumPy `>= 2.0`
 - Pre-compiled wheels include all native kernels; no Mojo installation is required for normal use.
+- Release wheels target Linux x86-64, Linux ARM64, and Apple Silicon macOS. Windows users should install and run `mojagg` inside Ubuntu WSL.
 
 ### Quick Start
 
@@ -131,6 +133,12 @@ All functions match the public signatures and return conventions of `numbagg`. T
 ### Grouped Aggregations
 `group_nanall`, `group_nanany`, `group_nanargmax`, `group_nanargmin`, `group_nancount`, `group_nanfirst`, `group_nanlast`, `group_nanmax`, `group_nanmean`, `group_nanmin`, `group_nanprod`, `group_nanstd`, `group_nansum`, `group_nansum_of_squares`, `group_nanvar`
 
+Grouped reductions preserve native `uint32` and `uint64` inputs, except
+variance and standard deviation, which promote integer inputs to `float64`.
+Unsigned sums and products wrap at the input width. Unsigned means divide
+the wrapped sum as integers, and extrema compare integers directly, avoiding
+numbagg's `float64` rounding of large `uint64` values.
+
 ### Rolling Windows
 `move_corr`, `move_cov`, `move_mean`, `move_std`, `move_sum`, `move_var`
 
@@ -146,7 +154,7 @@ All functions match the public signatures and return conventions of `numbagg`. T
 ### Semantics & Contracts
 - **Axes & Broadcasting:** Full support for integer axes, `axis=None`, and generalized broadcasting matching NumPy/numbagg rules.
 - **Degrees of Freedom:** `nanvar` and `nanstd` follow the numbagg default of `ddof=1`.
-- **Grouped Labels:** Grouped operations expect dense, non-negative integer labels.
+- **Grouped Labels:** Non-negative integer labels index the dense output; negative labels are ignored.
 - **Quantiles:** `nanquantile` supports both scalar quantiles and vector quantiles (where the quantile dimension appears as the leading axis of the output).
 - **Dtype Preservation:** Matches numbagg's exact return types, including preserving input float types across predicate operations.
 
@@ -171,11 +179,17 @@ cfg = mojagg.get_config()
 ```
 
 ### Environment Variables
-- `MOJAGG_PARALLEL_THRESHOLD`: Minimum total elements required to trigger parallel dispatch (default: tuned per kernel).
+- `MOJAGG_PARALLEL_THRESHOLD`: Minimum estimated work for parallel dispatch (default: 100,000).
+- `MOJAGG_PARALLEL_MIN_GROUPS`: Minimum number of slices for ordinary outer dispatch.
 - `MOJAGG_THREADS`: Number of worker threads for parallel execution.
+- `MOJAGG_DETERMINISTIC_SERIAL`: Set to `1` to disable within-core reduction splits while keeping outer parallelism.
 - `MOJAGG_BACKEND`: Execution backend (`cpu`).
 
-**Dispatch Rule:** Parallelization requires two thresholds to be met: sufficient outer slices and sufficient elements per input core, preventing multi-threading overhead on small workloads.
+Ordinary outer parallelism requires enough slices and enough work per core.
+Matrix batches use total pair-by-observation work and the same minimum slice
+count. Single matrices can distribute disjoint pair tiles, and large
+`nancount` cores can split into exact partial counts. Use `threads=1` to
+disable worker-pool dispatch.
 
 ---
 
@@ -188,55 +202,73 @@ Python Array (NumPy)
        │
        ▼
 Python Facade (python/mojagg/)
-  • Shape & dtype validation
-  • Return layout allocation
+  • Public validation, dtype promotion, and axis normalization
+  • Public output presentation
        │
        ▼
-Native Typed Binding (src/mojagg/python/)
-  • Fixed-arity GUTensor descriptors
-  • Symbolic core-dimension resolution
+Native Registry & Runner (src/mojagg/python/)
+  • Select the compiled dtype case and borrow NumPy layouts
+  • Plan once and allocate outputs from the kernel signature
        │
        ▼
 guvectorize Driver (src/mojagg/drivers/)
-  • Outer-dimension broadcasting & slicing
-  • Parallel work distribution (DispatchPolicy)
-  • Scratch buffer management for non-contiguous slices
+  • Per-operand core axes and outer broadcasting
+  • Compact typed core views and optional batches
+  • Parallel scheduling and worker-local scratch
        │
        ▼
 Compiled Mojo Kernel (src/mojagg/nanfuncs/, groupby/, moving/)
   • Explicit SIMD vectorization with masked NaN checks
-  • Contiguous memory pointers with zero bounds checks
+  • Contiguous spans or explicit signed-stride views
 ```
 
 For an in-depth explanation of descriptor ownership, core axes, and memory layout, see the [guvectorize Driver Reference](docs/guvectorize.md).
+
+Supported layouts can batch adjacent cores into SIMD lanes without transposing
+the input. Rolling moment kernels preserve the order of per-window updates,
+while parallel scheduling distributes independent work across cores or matrix
+tiles. Large floating-point `nancount` cores can also split into exact partial counts.
 
 ---
 
 ## Benchmark Results & Analysis
 
-Comprehensive benchmarks were executed on dedicated AWS instances across a wide variety of array shapes, dtypes, and memory layouts. The full interactive dashboard is available here:
+The December 4, 2026 `public` benchmark ran on Dask Jupyter (Intel Xeon
+Platinum 8375C, eight CPUs available) with both mojagg and numbagg 0.9.4
+configured for eight threads. It covered 28 workloads and 46 operations,
+with inputs up to 3 GiB, two warm-ups, and five timed calls per measurement.
 
-👉 **[View the Complete Benchmark Results](docs/benchmarks/index.html)**
+**[Interactive dashboard (HTML)](docs/benchmarks/index.html)** · **[Raw JSON results](docs/benchmarks/results.json)**
+
+On GitHub, download `index.html` from the file view and open it in your
+browser. The dashboard lets you compare timings and expand rows to inspect
+allocation, numerical verification, and any errors.
 
 ### Performance Overview
 
-The results reveal clear trade-offs across different algorithmic patterns:
+Mojagg had a lower median wall time in **145 of 212 comparisons that passed
+numerical verification**. It won all 26 comparable 3 GiB reduction tests.
+Grouped and exponentially weighted operations were more mixed, and both fills
+won on 3 GiB axis 0 but trailed on 3 GiB axis 1.
 
-- **Where mojagg excels:**
-  - **Large Reductions:** Algorithms like `nanstd`, `nanvar`, and `nansum` on medium-to-large inputs show significant speedups over numbagg thanks to efficient SIMD vectorization and accumulator unrolling.
-  - **Matrix Statistics:** Multi-threaded kernels like `nancovmatrix` and `nancorrmatrix` achieve up to **10x speedups** along with dramatically lower memory consumption.
-  - **Argmin / Argmax:** Kernels like `nanargmax` and `nanargmin` were manually restructured to eliminate redundant NaN comparison checks, outperforming numbagg substantially.
+| Operation family | Mojagg wins / verified comparisons |
+|---|---:|
+| Reductions | 69 / 76 |
+| Grouped reductions | 35 / 75 |
+| Matrix statistics | 12 / 12 |
+| Rolling windows | 17 / 22 |
+| Exponential windows | 10 / 21 |
+| Forward and backward fills | 2 / 6 |
 
-- **Where performance is comparable:**
-  - **Rolling & Moving Windows:** Moving calculations (`move_mean`, `move_std`, etc.) show very similar performance between Mojo and Numba, serving as an effective direct comparison between the two compilers on identical algorithms.
-
-- **Where numbagg leads:**
-  - **Axis-0 Early-Exit Predicates:** For operations like `allnan` or `anynan` along `axis=0`, numbagg's loop structure can short-circuit earlier across outer dimensions, whereas mojagg processes through its standardized driver.
-  - **Grouped Reductions with Scattered Labels:** Grouped operations where keys are not contiguous in memory present cache-locality challenges; sorting or indirect scatter operations are currently harder to vectorize effectively with SIMD.
-  - **Multi-Quantile Selection:** `nanquantile` uses a custom multi-quantile partition algorithm. While it consumes up to **3x less peak memory** than numbagg, it is currently slower on certain shapes.
+The report keeps the four float32 mismatches (`nanstd`, `nanvar`, `move_mean`,
+and `move_sum`) visible. The table excludes those, the six cases without a
+numbagg `nanprod` adapter, and the two tuple-axis fill calls rejected by numbagg.
 
 ### Layout & Memory Considerations
-To guarantee maximum execution speed without bounds checks or strided branching, mojagg's compiled kernels operate on contiguous memory. When an input core is non-contiguous, the driver allocates a thread-local scratch buffer to stage the contiguous slice. In contrast, Numba handles non-contiguous inputs through strided indexing. Depending on the input memory layout, this architectural choice represents a conscious trade-off between kernel simplicity/SIMD efficiency and scratch allocation.
+Kernels declare whether they can read strided cores. The driver borrows
+contiguous cores and supported uniform strides directly, and gathers other
+layouts into reusable worker-local scratch. It never needs to copy the
+entire input just to make its cores contiguous.
 
 ---
 
@@ -255,9 +287,9 @@ An honest assessment of `mojagg` compared to `numbagg`:
 ### Limitations
 1. **Rank Limit (`MAX_RANK = 8`):** Arrays are currently limited to 8 dimensions (sufficient for >95% of scientific workloads, but less than NumPy's theoretical 64).
 2. **Maintenance Complexity:** Writing generic, type-safe Mojo drivers with manual SIMD intrinsics is more complex than maintaining high-level Numba code.
-3. **Driver Scratch Copies:** Non-contiguous slices along the reduction core require scratch staging.
+3. **Driver Scratch Copies:** Cores with unsupported strides require scratch staging.
 4. **Preserved Numbagg Dtype Quirks:** Retains numbagg's convention of returning input dtypes for predicate reductions for 100% compatibility, adding complexity to the Python binding.
-5. **No Native Windows Toolchain Yet:** Mojo compilation is currently Linux-oriented (Windows contributors develop via WSL).
+5. **No Native Windows Wheels:** Windows users and contributors run mojagg in Ubuntu WSL.
 
 ---
 
@@ -265,8 +297,8 @@ An honest assessment of `mojagg` compared to `numbagg`:
 
 Building `mojagg` provided valuable firsthand experience with Mojo in its current evolutionary stage:
 
-- **Generic Programming & `guvectorize`:** The most challenging part of the project was building a `guvectorize` equivalent, which does not exist out of the box in Mojo. Mojo's support for variadic generic arguments, compile-time tuple manipulation, and shape inference is still maturing. Achieving clean generic dispatch required implementing explicit typed helpers for common signatures.
-- **NumPy Views vs. Contiguous Strides:** Standard scientific Python relies heavily on strided views. Because Mojo's standard buffers favor contiguous memory, bridging the gap required building custom view abstractions (`NDView`) and scratch buffers to avoid unnecessary copies.
+- **Generic Programming & `guvectorize`:** Mojo's support for variadic generics and compile-time tuple manipulation is still maturing. The native registry passes concrete signature tuples to a shared runner, which plans layouts independently of dtype.
+- **NumPy Views vs. Contiguous Strides:** The driver describes prepared cores with compact `CoreView` values and uses scratch only when the declared kernel cannot read the original layout.
 - **SIMD Vectorization:** Mojo's SIMD syntax is intuitive and expressive. Handling register tails cleanly when array lengths are not multiples of the vector register width was the primary implementation detail.
 - **Compiler Maturity & JIT:** While compilation of dozens of specialized kernel variants takes noticeable time, the ability to iterate using the JIT was invaluable during kernel development.
 - **AI-Assisted Development:** Rapid syntax changes across Mojo compiler versions often led AI models to suggest outdated syntax, necessitating strict automated parity tests and compiler verification.
@@ -278,9 +310,9 @@ Building `mojagg` provided valuable firsthand experience with Mojo in its curren
 
 Extending `mojagg` with a new operation follows a five-step path:
 
-1. **Python Facade:** Add the public function in `python/mojagg/` with docstrings, argument validation, and return shape planning.
-2. **Native Binding:** Expose the typed binding in `src/mojagg/python/` defining the `GUTensor` input/output contract.
-3. **Mojo Kernel:** Implement the numerical algorithm in `src/mojagg/nanfuncs/`, `groupby/`, or `moving/` utilizing SIMD primitives.
+1. **Mojo Kernel:** Declare a typed `CoreView` signature and implement the numerical operation over one prepared core.
+2. **Native Binding:** Add an operation case and its supported dtypes to the family registry; reuse the shared runner.
+3. **Python Facade:** Add the public function with validation, promotion, and public axis placement.
 4. **Parity Tests:** Add test cases under `tests/python/` verifying 100% numerical and exception parity against `numbagg`.
 5. **Benchmark:** Add the function to the benchmark suite (`benchmarks/`) to validate performance across data sizes and layouts.
 
@@ -295,6 +327,9 @@ Contributors working on Windows use the unified PowerShell wrapper, which transp
 ```powershell
 # Verify environment and dependencies
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 doctor
+
+# Refresh locked dependencies
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 update
 
 # Build native extension
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 build
@@ -312,6 +347,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 lint
 # Run local benchmark suite
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 bench-public --profile quick
 ```
+
+The default environment uses Python 3.14 with Mojo 1.2 and MAX 26.7.
+Use `--env py315` to build or test with Python 3.15. That environment
+keeps Mojo 1.1 and MAX 26.6 because the newer Modular packages require
+Python below 3.15.
+
+Native builds are incremental. Python-only changes reuse the existing
+extensions, changes confined to one Mojo family rebuild that family, and
+changes to shared Mojo code rebuild all families. A changed toolchain,
+Python ABI, or CPU target also invalidates the affected extensions. The build
+reports which extensions it reused and how long each compilation took.
+Use `scripts/mojagg.ps1 build --force` to invoke Mojo for every requested
+extension. Builds use `-O3` and compile independent extensions in parallel.
+The moving extension disables implicit floating-point fusion to preserve
+rounding in rolling moments across CPU targets.
 
 ---
 

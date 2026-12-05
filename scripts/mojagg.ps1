@@ -35,15 +35,18 @@ Usage: scripts/mojagg.ps1 <command> [options]
 
 Every command runs inside Ubuntu WSL. The default Pixi environment is py314;
 choose another locked environment with --env py310, --env py311, --env py312,
-or --env py313.
+--env py313, --env py314,
+or --env py315.
 
 Commands:
   install       Install Pixi in WSL and resolve the locked project environment.
   lock          Regenerate pixi.lock from pixi.toml.
+  update        Refresh locked dependencies within the manifest constraints.
   doctor        Check WSL, Pixi, Mojo, Python, pytest, search tools, and binaries.
   files [text]  List files under python, src, and tests.
   search <expr> Search source text under python, src, and tests.
-  build         Compile the native Mojo extension.
+  build [--force]
+                Compile out-of-date native Mojo extensions.
   test-mojo     Run the Mojo smoke tests.
   test-python   Build the extension and run Python parity tests.
   test          Build the extension, then run Mojo and Python tests.
@@ -51,7 +54,7 @@ Commands:
   format        Format Python and Mojo sources through Pixi.
   bench-codspeed
                 Build the extension and run the lightweight CodSpeed suite.
-  bench-public  Build the extension and run the manual HTML comparison.
+  bench-public  Build and benchmark, or regenerate HTML with --from-json.
   bench-parallel-threshold
                 Run the standalone Mojo serial/parallel threshold benchmark.
   bench-quantile-select
@@ -90,6 +93,7 @@ $aliases = @{
     "--help" = "help"
     "install" = "install"
     "lock" = "lock"
+    "update" = "update"
     "doctor" = "doctor"
     "files" = "files"
     "search" = "search"
@@ -221,6 +225,13 @@ ensure_pixi
 '@
         break
     }
+    "update" {
+        @'
+ensure_pixi
+"\$PIXI" update "\$@"
+'@
+        break
+    }
     "doctor" {
         @'
 ensure_pixi
@@ -245,7 +256,7 @@ else
 fi
 printf '%s\n' 'Source roots: python src tests'
 printf '%s' 'Generated native binaries: '
-find python/mojagg -maxdepth 1 -type f \( -name 'nanfuncs_native*.so' -o -name 'nanfuncs_native*.pyd' -o -name 'nanfuncs_native*.dylib' -o -name 'groupby_native*.so' -o -name 'groupby_native*.pyd' -o -name 'groupby_native*.dylib' \) | wc -l
+find python/mojagg -maxdepth 1 -type f \( -name '*_native*.so' -o -name '*_native*.pyd' -o -name '*_native*.dylib' \) | wc -l
 printf '%s\n' 'Working tree:'
 git -c core.autocrlf=true status --short
 '@
@@ -291,7 +302,7 @@ fi
         @'
 ensure_pixi
 "\$PIXI" install --locked
-run_pixi build-ext
+run_pixi build-ext "\$@"
 '@
         break
     }
@@ -351,7 +362,13 @@ run_pixi bench-codspeed "\$@"
         @'
 ensure_pixi
 "\$PIXI" install --locked
-run_pixi build-ext
+render_only=false
+for arg in "\$@"; do
+    case "\$arg" in --from-json|--from-json=*) render_only=true ;; esac
+done
+if [ "\$render_only" = false ]; then
+    run_pixi build-ext
+fi
 PYTHONPATH=python run_pixi python benchmarks/public_benchmark.py "\$@"
 '@
         break
@@ -449,7 +466,7 @@ run_pixi mojo run benchmarks/nancovmatrix_cartesian.mojo "\$@"
     "clean-native" {
         @'
 printf '%s\n' 'Removing generated native binaries under python/mojagg:'
-find python/mojagg -maxdepth 1 -type f \( -name 'nanfuncs_native*.so' -o -name 'nanfuncs_native*.pyd' -o -name 'nanfuncs_native*.dylib' -o -name 'groupby_native*.so' -o -name 'groupby_native*.pyd' -o -name 'groupby_native*.dylib' \) -print -delete
+find python/mojagg -maxdepth 1 -type f \( -name '*_native*.so' -o -name '*_native*.pyd' -o -name '*_native*.dylib' \) -print -delete
 '@
         break
     }

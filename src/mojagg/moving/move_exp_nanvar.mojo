@@ -7,7 +7,7 @@ from mojagg.core.numeric import nan_or_zero
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    CoreView,
     GUFuncKernel,
 )
 
@@ -79,9 +79,9 @@ struct MoveExpNanVarKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """SIMD-driver-compatible ``(n), (n) -> (n)`` moving variance."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var min_weight: Float64
@@ -104,9 +104,9 @@ struct MoveExpNanStdKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """SIMD-driver-compatible ``(n), (n) -> (n)`` moving standard deviation."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var min_weight: Float64
@@ -131,9 +131,9 @@ struct MoveExpNanVarScalarKernel[dtype: DType](
     """``(n), () -> (n)`` moving variance for scalar alpha."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, False, CoreSpec[]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var min_weight: Float64
@@ -158,9 +158,9 @@ struct MoveExpNanStdScalarKernel[dtype: DType](
     """``(n), () -> (n)`` moving standard deviation for scalar alpha."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, False, CoreSpec[]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var min_weight: Float64

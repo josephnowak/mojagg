@@ -7,7 +7,7 @@ from mojagg.core.numeric import nan_or_zero
 from mojagg.drivers.guvectorize import (
     CoreSpec,
     Dim,
-    GUTensor,
+    CoreView,
     GUFuncKernel,
 )
 
@@ -63,9 +63,9 @@ struct MoveExpNanMeanKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
     """SIMD-driver-compatible ``(n), (n) -> (n)`` moving mean."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var min_weight: Float64
@@ -90,9 +90,9 @@ struct MoveExpNanMeanScalarKernel[dtype: DType](
     """``(n), () -> (n)`` moving mean for scalar alpha."""
 
     comptime Signature = Tuple[
-        GUTensor[Self.dtype, False, CoreSpec[Dim[0]]],
-        GUTensor[Self.dtype, False, CoreSpec[]],
-        GUTensor[Self.dtype, True, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[Dim[0]]],
+        CoreView[Self.dtype, False, CoreSpec[]],
+        CoreView[Self.dtype, True, CoreSpec[Dim[0]]],
     ]
 
     var min_weight: Float64

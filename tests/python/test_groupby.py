@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from math import prod
+
 import numpy as np
 import pytest
 
@@ -143,6 +145,28 @@ def test_group_nansum_axis():
     np.testing.assert_allclose(grouped, expected, equal_nan=True)
 
 
+@pytest.mark.parametrize("shape", [(2, 4, 3), (3, 4, 3)])
+def test_group_nansum_reversed_axis_order(shape):
+    import numbagg
+
+    values = np.arange(np.prod(shape), dtype=np.float64).reshape(shape)
+    values[0, 1, 0] = np.nan
+    labels = (np.arange(shape[2] * shape[0]) % 4).reshape(shape[2], shape[0])
+    kwargs = {"axis": (2, 0), "num_labels": 4}
+    actual = mojagg.group_nansum(values, labels, **kwargs)
+    registered = mojagg.is_registered()
+    mojagg.unregister()
+    try:
+        expected = numbagg.group_nansum(values, labels, **kwargs)
+    finally:
+        if registered:
+            mojagg.register()
+
+    assert actual.shape == expected.shape == (shape[1], 4)
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_group_nansum_multiaxis_and_strided():
     values = np.arange(2 * 3 * 4, dtype=np.float64).reshape(2, 3, 4)
     labels = np.array([[0, 1, 0], [1, 0, 1]], dtype=np.int64)
@@ -260,10 +284,9 @@ GROUPED_BOOL_UNSUPPORTED_FUNCTIONS = [
 def _numbagg_group_result(function_name, values, labels, **kwargs):
     import numbagg
 
-    if function_name == "group_nanmean" and not np.issubdtype(values.dtype, np.floating):
-        # The checked-in numbagg source marks group_nanmean as
-        # supports_ints=False. The locked 0.9.4 package predates that change
-        # and otherwise returns truncated integer means.
+    if function_name == "group_nanmean" and values.dtype.kind in "bi":
+        # Signed and bool cases test the float-promotion path from the source
+        # snapshot. Wide unsigned cases use the locked numbagg's integer path.
         values = values.astype(np.float64)
 
     registered = mojagg.is_registered()
@@ -299,6 +322,95 @@ def test_group_remaining_functions_parity(function_name, dtype, label_dtype):
     assert actual.dtype == expected.dtype
     assert actual.shape == expected.shape
     np.testing.assert_allclose(actual, expected, equal_nan=True)
+
+
+@pytest.mark.parametrize("function_name", [fn.__name__ for fn in mojagg.GROUPED_FUNCS])
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64])
+def test_group_wide_unsigned_parity(function_name, dtype):
+    # Cross the signed boundary, but keep the extrema exactly representable in
+    # float64 since numbagg tracks integer extrema in floating-point storage.
+    high = 1 << (np.iinfo(dtype).bits - 1)
+    values = np.array([high + 4096, 4096, high, high - 4096, high * 2 - 4096, 8192], dtype=dtype)
+    labels = np.array([0, 0, 1, 1, 2, 2], dtype=np.int32)
+    actual = getattr(mojagg, function_name)(values, labels)
+    expected = _numbagg_group_result(function_name, values, labels)
+
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_group_uint64_preserves_bits_above_float64_precision():
+    high = 1 << 63
+    maximum = (1 << 64) - 1
+    values = np.array([high, high + 1, maximum, 2, maximum], dtype=np.uint64)
+    labels = np.array([0, 0, 1, 1, 2], dtype=np.int64)
+    for function, expected in (
+        (mojagg.group_nansum, [1, 1, maximum]),
+        (mojagg.group_nanmin, [high, 2, maximum]),
+        (mojagg.group_nanmax, [high + 1, maximum, maximum]),
+        (mojagg.group_nanargmax, [1, 2, 4]),
+        (mojagg.group_nanmean, [0, 0, maximum]),
+    ):
+        np.testing.assert_array_equal(function(values, labels), np.array(expected, dtype=np.uint64))
+
+
+@pytest.mark.parametrize(
+    ("name", "reduce"),
+    [
+        ("group_nansum", sum),
+        ("group_nansum_of_squares", lambda xs: sum(x * x for x in xs)),
+        ("group_nanprod", prod),
+        ("group_nancount", len),
+        ("group_nanfirst", lambda xs: xs[0] if xs else 0),
+        ("group_nanlast", lambda xs: xs[-1] if xs else 0),
+        ("group_nanany", any),
+        ("group_nanall", all),
+    ],
+)
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64])
+@pytest.mark.parametrize("label_dtype", [np.int32, np.int64])
+@pytest.mark.parametrize("layout", ["contiguous", "interleaved", "reversed", "broadcast", "empty"])
+def test_group_unsigned_shared_kernels(name, reduce, dtype, label_dtype, layout):
+    high = 1 << (np.iinfo(dtype).bits - 1)
+    maximum = high * 2 - 1
+    labels = np.array([0, 0, 1, -1, 1, 2, 2, 3, 4], dtype=label_dtype)
+    row = np.array([high - 1, high - 3, maximum, 23, 3, 0, high, 0, high + 1], dtype=dtype)
+    values = np.tile(row, (32, 1))
+    if layout == "interleaved":
+        values = np.asfortranarray(values)
+    elif layout == "reversed":
+        values = values[::-2, ::-1]
+        labels = labels[::-1]
+    elif layout == "broadcast":
+        values = np.broadcast_to(values[:, :1], values.shape)
+    elif layout == "empty":
+        values = values[:, :0]
+        labels = labels[:0]
+
+    num_labels = 6
+    expected = np.array(
+        [
+            [reduce([int(x) for x in row[labels == g]]) & maximum for g in range(num_labels)]
+            for row in values
+        ],
+        dtype=dtype,
+    )
+    with mojagg.config(threads=2, parallel_threshold=1, parallel_min_groups=1):
+        actual = getattr(mojagg, name)(values, labels, axis=-1, num_labels=num_labels)
+
+    assert actual.dtype == expected.dtype
+    assert actual.flags.owndata
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64])
+def test_group_unsigned_native_rejects_non_native_byte_order(dtype):
+    from mojagg import _native
+
+    values = np.array([1, 2], dtype=np.dtype(dtype).newbyteorder("S"))
+    labels = np.array([0, 1], dtype=np.int32)
+    with pytest.raises(Exception, match=f"expected native-endian dtype {values.dtype.name}"):
+        _native.groupby.group_nansum((values, labels), ((0,), (0,)), (2, 1), mojagg.get_config())
 
 
 @pytest.mark.parametrize("function_name", GROUPED_REST_FUNCTIONS)
@@ -453,6 +565,29 @@ def test_group_first_last_skip_nan_and_negative_labels(function_name):
     np.testing.assert_allclose(actual, expected, equal_nan=True)
 
 
+@pytest.mark.parametrize("function_name", ["group_nanfirst", "group_nanlast"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_group_first_last_strided_cores(function_name, dtype):
+    values = np.arange(6 * 5 * 4, dtype=dtype).reshape(6, 5, 4)
+    values[0, :, :] = np.nan
+    values[2, ::2, -1] = np.nan
+    labels = np.array([0, 1, 0, -1, 2, 1], dtype=np.int32)
+    cases = (
+        (values, labels, 0, 3),
+        (values[::-1, :, ::2], labels[::-1], 0, 4),
+        (values, np.broadcast_to(labels[:, None], (6, 4)), (0, 2), 4),
+    )
+    with mojagg.config(threads=3, parallel_threshold=1, parallel_min_groups=2):
+        for array, groups, axis, num_labels in cases:
+            actual = getattr(mojagg, function_name)(array, groups, axis=axis, num_labels=num_labels)
+            expected = _numbagg_group_result(
+                function_name, array, groups, axis=axis, num_labels=num_labels
+            )
+            assert actual.shape == expected.shape
+            assert actual.dtype == expected.dtype
+            np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize("function_name", ["group_nanany", "group_nanall"])
 def test_group_any_all_nan_and_empty_group_parity(function_name):
     values = np.array([np.nan, 0.0, 1.0, np.nan])
@@ -469,7 +604,37 @@ def test_group_any_all_nan_and_empty_group_parity(function_name):
     np.testing.assert_allclose(actual, expected, equal_nan=True)
 
 
-@pytest.mark.parametrize("ddof", [0, 1, 2, 4])
+@pytest.mark.parametrize("name", ["group_nanany", "group_nanall", "group_nancount"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("columns", [19, 24])
+def test_group_interleaved_shared_labels(name, dtype, columns):
+    values = np.ones((2, 35, columns), dtype=dtype)
+    label_storage = np.repeat(np.arange(35, dtype=np.int32) % 4, 2)
+    labels = label_storage[::2]
+    labels[3::7] = -1
+    values[:, :, 0] = np.nan
+    values[0, ::5, 1::3] = -0.0
+    values[1, 2::6, 2::3] = np.nan
+    values[0, -1, 1] = -np.inf
+    with mojagg.config(threads=3, parallel_threshold=1, parallel_min_groups=2):
+        cases = (
+            (values, labels, 4),  # All groups can resolve in some columns.
+            (values[:, ::-1], labels[::-1], 6),  # Signed steps and empty groups.
+            (values[:, :, ::-2], labels, 6),  # No interleaved fast path.
+            (values[:, :0], labels[:0], 4),
+            (values, np.broadcast_to(labels[1], labels.shape), 4),
+            (values, np.broadcast_to(labels[3], labels.shape), 0),
+        )
+        for array, groups, num_labels in cases:
+            kwargs = {"axis": 1, "num_labels": num_labels}
+            actual = getattr(mojagg, name)(array, groups, **kwargs)
+            expected = _numbagg_group_result(name, array, groups, **kwargs)
+            assert actual.shape == expected.shape
+            assert actual.dtype == expected.dtype
+            np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("ddof", [0, 1, np.int32(2), 4])
 @pytest.mark.parametrize("function_name", ["group_nanvar", "group_nanstd"])
 def test_group_variance_ddof_boundaries_parity(function_name, ddof):
     values = np.array([1.0, 3.0, np.nan, 8.0, 10.0])
@@ -490,3 +655,14 @@ def test_group_variance_ddof_boundaries_parity(function_name, ddof):
     )
 
     np.testing.assert_allclose(actual, expected, equal_nan=True)
+
+
+@pytest.mark.parametrize("ddof", [1.5, 1.0, "1"])
+@pytest.mark.parametrize("function_name", ["group_nanvar", "group_nanstd"])
+def test_group_variance_rejects_non_integer_ddof(function_name, ddof):
+    values = np.array([1.0, 3.0])
+    labels = np.array([0, 0], dtype=np.int32)
+    with pytest.raises(TypeError):
+        _numbagg_group_result(function_name, values, labels, ddof=ddof)
+    with pytest.raises(TypeError, match=f"{function_name}: ddof must be an integer"):
+        getattr(mojagg, function_name)(values, labels, ddof=ddof)
