@@ -20,8 +20,6 @@ format = { cmd = "ruff format python tests benchmarks scripts && ruff check --fi
 bench-codspeed = "pytest benchmarks/codspeed -q --codspeed"
 
 [dependencies]
-mojo = ">=1.1.0,<2"
-max = ">=26.6.0,<27"
 python = ">=3.10"
 pip = ">=25"
 setuptools = ">=69"
@@ -29,7 +27,7 @@ wheel = ">=0.45"
 pytest = ">=8"
 pytest-codspeed = ">=3"   # lightweight regression suite
 numpy = ">=2.0"
-numbagg = ">=0.3"      # parity-testing reference
+numbagg = "==0.9.4"    # Keep parity tests on the same reference across Python versions.
 bottleneck = ">=1.4"
 ruff = ">=0.8"
 pandas = ">=2.0,<4"
@@ -46,6 +44,11 @@ patchelf = ">=0.19.1,<0.20"
 [target.osx-arm64.dependencies]
 delocate = ">=0.11"
 
+[feature.toolchain.dependencies]
+mojo = ">=1.2.0,<2"
+# The Mojo kernels need the native MAX packages, not the Python MAX SDK.
+max-core = ">=26.7.0,<27"
+
 [feature.py310.dependencies]
 python = "3.10.*"
 
@@ -61,10 +64,17 @@ python = "3.13.*"
 [feature.py314.dependencies]
 python = "3.14.*"
 
+[feature.py315.dependencies]
+python = "3.15.*"
+# Mojo 1.2 and its mojo-python dependency require Python <3.15.
+mojo = "==1.1.0"
+max-core = "==26.6.0"
+
 [environments]
-default = ["py314"]
-py310 = ["py310"]
-py311 = ["py311"]
-py312 = ["py312"]
-py313 = ["py313"]
-py314 = ["py314"]
+default = ["py314", "toolchain"]
+py310 = ["py310", "toolchain"]
+py311 = ["py311", "toolchain"]
+py312 = ["py312", "toolchain"]
+py313 = ["py313", "toolchain"]
+py314 = ["py314", "toolchain"]
+py315 = ["py315"]

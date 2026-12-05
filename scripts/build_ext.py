@@ -160,7 +160,7 @@ def mojo() -> str:
     raise SystemExit("mojo toolchain not found on PATH; run inside pixi env")
 
 
-def _compiler_args(mojo_exe: str, mcpu: str | None) -> list[str]:
+def _compiler_args(mojo_exe: str, mcpu: str | None, binding: str) -> list[str]:
     cmd = [
         mojo_exe,
         "build",
@@ -170,6 +170,10 @@ def _compiler_args(mojo_exe: str, mcpu: str | None) -> list[str]:
         str(SRC),
         "-O3",
     ]
+    if binding == "moving_native":
+        # Rolling moments require separately rounded products. On ARM, a
+        # fused subtract can turn a zero variance into a nonzero residual.
+        cmd.extend(["--fp-mode", "contract=off"])
     if mcpu:
         cmd.extend(["--mcpu", mcpu])
     return cmd
@@ -255,7 +259,7 @@ def main() -> int:
     toolchain_key = _toolchain_fingerprint(exe)
     pending = []
     for name, target, out_name in jobs:
-        args = _compiler_args(exe, target)
+        args = _compiler_args(exe, target, name)
         src = BINDINGS_DIR / f"{name}.mojo"
         out = OUT_DIR / f"{out_name}{EXT_SUFFIX}"
         key = _fingerprint(

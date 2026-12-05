@@ -229,6 +229,15 @@ def test_moving_binary_empty_axis_is_rejected():
         mojagg.move_cov(values, values, window=3, axis=())
 
 
+def test_move_corr_one_valid_pair_is_nan():
+    a = np.array([0.3, np.nan, 0.7])
+    b = np.array([0.7, 0.3, 0.2])
+    kwargs = {"window": 3, "min_count": 1}
+    expected = _numbagg_move("move_corr", a, b, **kwargs)
+    assert np.isnan(expected[:2]).all()
+    np.testing.assert_allclose(mojagg.move_corr(a, b, **kwargs), expected)
+
+
 def _interleaved_values(dtype, columns):
     rng = np.random.default_rng(42)
     # Distinct values avoid near-zero variances from cancellation in float32.

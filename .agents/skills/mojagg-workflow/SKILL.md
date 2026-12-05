@@ -17,7 +17,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 docto
 
 Run `install` on a new WSL distro. The wrapper installs Pixi when it is missing, resolves the locked `pixi.lock` environment, and runs commands inside WSL. Do not invoke `python`, `pytest`, `mojo`, or `pixi` directly from the Windows host. Do not open source files through the IDE to run commands.
 
-Use `--env py310`, `--env py311`, `--env py312`, `--env py313`, or `--env py314` when the verification must use a specific locked Python environment. `default` selects the repository default environment.
+Use `--env py310`, `--env py311`, `--env py312`, `--env py313`, `--env py314`, or `--env py315` when the verification must use a specific locked Python environment. `default` selects the repository default environment.
 
 ## Source boundary
 

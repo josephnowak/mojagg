@@ -17,6 +17,7 @@ mojagg replicates [numbagg](https://github.com/numbagg/numbagg) 1:1 (API + seman
 | Task | Command |
 |---|---|
 | Build extension | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 build` |
+| Refresh locked dependencies | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 update` |
 | Mojo unit tests | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 test-mojo` |
 | Python parity tests | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 test-python` |
 | Lint everything | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 lint` |
@@ -24,7 +25,9 @@ mojagg replicates [numbagg](https://github.com/numbagg/numbagg) 1:1 (API + seman
 | Lightweight CodSpeed suite | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 bench-codspeed` |
 | Manual public HTML report | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 bench-public --profile quick` |
 
-Use `--env py310`, `--env py311`, `--env py312`, `--env py313`, or `--env py314` when a specific locked Python environment is required.
+Use `--env py310`, `--env py311`, `--env py312`, `--env py313`, `--env py314`, or `--env py315` when a specific locked Python environment is required.
+
+Python 3.15 uses Mojo 1.1 / MAX 26.6 until the stable Modular packages support it. The other environments use the shared `toolchain` feature.
 
 ## Repo layout
 

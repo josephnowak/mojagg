@@ -62,7 +62,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, ubuntu-24.04-arm]
-        environment: ["py310", "py311", "py312", "py313", "py314"]
+        environment: ["py310", "py311", "py312", "py313", "py314", "py315"]
     steps:
       - uses: actions/checkout@v7
         with:

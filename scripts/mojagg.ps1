@@ -35,11 +35,13 @@ Usage: scripts/mojagg.ps1 <command> [options]
 
 Every command runs inside Ubuntu WSL. The default Pixi environment is py314;
 choose another locked environment with --env py310, --env py311, --env py312,
-or --env py313.
+--env py313, --env py314,
+or --env py315.
 
 Commands:
   install       Install Pixi in WSL and resolve the locked project environment.
   lock          Regenerate pixi.lock from pixi.toml.
+  update        Refresh locked dependencies within the manifest constraints.
   doctor        Check WSL, Pixi, Mojo, Python, pytest, search tools, and binaries.
   files [text]  List files under python, src, and tests.
   search <expr> Search source text under python, src, and tests.
@@ -91,6 +93,7 @@ $aliases = @{
     "--help" = "help"
     "install" = "install"
     "lock" = "lock"
+    "update" = "update"
     "doctor" = "doctor"
     "files" = "files"
     "search" = "search"
@@ -219,6 +222,13 @@ printf '%s\n' 'WSL project environment is ready.'
         @'
 ensure_pixi
 "\$PIXI" lock
+'@
+        break
+    }
+    "update" {
+        @'
+ensure_pixi
+"\$PIXI" update "\$@"
 '@
         break
     }

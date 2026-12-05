@@ -61,9 +61,9 @@ def update_pixi(pixi: str, additions: set[str], removals: set[str], target: set[
     for cycle in sorted(removals, key=cycle_key):
         compact = environment_name(cycle)
         pattern = re.compile(
-            rf"^\[feature\.{re.escape(compact)}\.dependencies\]\r?\n"
-            rf"python = \"{re.escape(cycle)}\.\*\"\r?\n\r?\n?",
-            re.MULTILINE,
+            rf"^\[feature\.{re.escape(compact)}\.dependencies\]\n"
+            r".*?(?=^\[|\Z)",
+            re.MULTILINE | re.DOTALL,
         )
         pixi, count = pattern.subn("", pixi, count=1)
         if count != 1:
@@ -83,7 +83,7 @@ def update_pixi(pixi: str, additions: set[str], removals: set[str], target: set[
     for cycle in sorted(removals, key=cycle_key):
         compact = environment_name(cycle)
         pixi, count = re.subn(
-            rf"^{re.escape(compact)} = \[\"{re.escape(compact)}\"\]\r?\n?",
+            rf"^{re.escape(compact)} = \[[^\]\n]*\]\n?",
             "",
             pixi,
             count=1,
@@ -92,15 +92,11 @@ def update_pixi(pixi: str, additions: set[str], removals: set[str], target: set[
         if count != 1:
             raise ValueError(f"could not remove Pixi environment for Python {cycle}")
 
-    environment_lines = "".join(
-        f'{environment_name(cycle)} = ["{environment_name(cycle)}"]\n'
-        for cycle in sorted(target, key=cycle_key)
-    )
-    environment_pattern = re.compile(r"(?ms)(^\[environments\]\r?\n).*\Z")
-    match = environment_pattern.search(pixi)
-    if match is None:
-        raise ValueError("could not find the Pixi environments section")
-    pixi = pixi[: match.start(1)] + "[environments]\n" + environment_lines
+    # Preserve the default and any per-version toolchain overrides.
+    for cycle in sorted(additions, key=cycle_key):
+        compact = environment_name(cycle)
+        if not re.search(rf"^{compact} = ", pixi, re.MULTILINE):
+            pixi += f'{compact} = ["{compact}", "toolchain"]\n'
 
     minimum = min(target, key=cycle_key)
     pixi, count = re.subn(

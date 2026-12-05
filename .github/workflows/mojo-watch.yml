@@ -57,9 +57,9 @@ jobs:
             const latest = versionMatch[1];
             const pixi = fs.readFileSync("pixi.toml", "utf8");
             const lock = fs.readFileSync("pixi.lock", "utf8");
-            const specMatch = pixi.match(/^max\s*=\s*"([^"]+)"/m);
+            const specMatch = pixi.match(/^max-core\s*=\s*"(>=.+)"/m);
             const lowerMatch = specMatch && specMatch[1].match(/>=\s*(\d+\.\d+\.\d+)/);
-            const lockMatch = lock.match(/\/max-(\d+\.\d+\.\d+)-/);
+            const lockMatch = lock.match(/\/max-core-(\d+\.\d+\.\d+)-/);
             const resolved = lockMatch ? lockMatch[1] : (lowerMatch && lowerMatch[1]);
             if (!resolved) {
               core.setFailed("Could not determine the current MAX version");
@@ -104,7 +104,7 @@ jobs:
             const latest = process.env.LATEST_MAX;
             const major = Number(latest.split(".")[0]);
             const pixi = fs.readFileSync("pixi.toml", "utf8");
-            const line = pixi.match(/^(max\s*=\s*")([^"]+)(")$/m);
+            const line = pixi.match(/^(max-core\s*=\s*")(>=.+)(")$/m);
             if (!line) {
               core.setFailed("Could not find the MAX requirement in pixi.toml");
               return;
