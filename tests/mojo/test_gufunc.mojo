@@ -31,7 +31,9 @@ from mojagg.drivers.guvectorize import (
 from mojagg.core.numeric import nan_or_zero
 from mojagg.core.vectorize import vectorize_no_evl
 from mojagg.groupby.nancount import GroupNanCount
+from mojagg.moving.move_covmatrix import MoveCovMatrixKernel
 from mojagg.moving.move_sum import MoveSumKernel
+from mojagg.moving.moving_matrix_helpers import MovingMatrixRows
 from mojagg.nanfuncs.nancovmatrix import NanCovOp
 from mojagg.nanfuncs.nanmatrix import MatrixSchedule
 from mojagg.nanfuncs.nansum import NanSum
@@ -993,6 +995,40 @@ def test_matrix_batch_gate_does_not_apply_to_single_matrix_tiles() raises:
     assert_equal(MatrixSchedule.tile_workers[2](plan, tile_policy), 3)
 
 
+def test_moving_matrix_rows_require_a_large_single_core() raises:
+    comptime Op = MoveCovMatrixKernel[DType.float64]
+    var shape = DimArray(fill=0)
+    shape[0] = 10
+    shape[1] = 4
+    var stride = DimArray(fill=0)
+    stride[0] = 4
+    stride[1] = 1
+    var axes = AxisSpec.empty()
+    axes.count = 2
+    axes[0] = 0
+    axes[1] = 1
+    var meta = Array[OperandMeta, 2](fill=OperandMeta.empty())
+    meta[0] = bound_operand(1, shape, stride, 2, axes)
+    var plan = test_plan(Op.Signature(), meta)
+
+    var policy = VectorizeDispatchPolicy(8, 100, 8)
+    var rows = MovingMatrixRows.from_plan[2](plan, policy)
+    assert_equal(rows.n_obs, 10)
+    assert_equal(rows.n_vars, 4)
+    assert_equal(rows.workers, 4)
+    policy.parallel_threshold = 101
+    assert_equal(MovingMatrixRows.from_plan[2](plan, policy).workers, 1)
+    policy.parallel_threshold = 0
+    policy.workers = 1
+    assert_equal(MovingMatrixRows.from_plan[2](plan, policy).workers, 1)
+    policy.workers = 8
+    plan.outer_count = 2
+    assert_equal(MovingMatrixRows.from_plan[2](plan, policy).workers, 1)
+    plan.outer_count = 1
+    plan.operands[0].core_shape[0] = 0
+    assert_equal(MovingMatrixRows.from_plan[2](plan, policy).workers, 1)
+
+
 def test_group_count_rejects_batch_without_workspace() raises:
     comptime Op = GroupNanCount[DType.float64, DType.int32]
     comptime width = Op.preferred_batch_multiple()
@@ -1080,6 +1116,7 @@ def main() raises:
     test_three_dimensional_outer_iterations()
     test_parallel_dispatch_requires_outer_and_inner_thresholds()
     test_matrix_batch_gate_does_not_apply_to_single_matrix_tiles()
+    test_moving_matrix_rows_require_a_large_single_core()
     test_group_count_rejects_batch_without_workspace()
     test_coalesces_adjacent_outer_axes()
     test_vectorize_no_evl()

@@ -1,10 +1,56 @@
-"""Pairwise loops shared by the moving matrix kernels."""
+"""Pairwise loops and scheduling shared by the moving matrix kernels."""
 
+from max.algorithm import parallelize
 from std.collections import Span
 from std.math import isnan, sqrt
 from std.sys.info import simd_width_of
 
+from mojagg.core.dispatch import DispatchPolicy
 from mojagg.core.numeric import nan_or_zero
+from mojagg.drivers.guvectorize_layout import GUVectorizePlan
+
+
+@fieldwise_init
+struct MovingMatrixRows(ImplicitlyCopyable):
+    """Distribute upper-triangle rows of one moving matrix."""
+
+    var n_obs: Int
+    var n_vars: Int
+    var workers: Int
+
+    @staticmethod
+    def from_plan[
+        N: Int
+    ](plan: GUVectorizePlan[N], policy: DispatchPolicy) -> Self:
+        var n_obs = plan.operands[0].core_shape[0]
+        var n_vars = plan.operands[0].core_shape[1]
+        var workers = 1
+        var pairs = n_vars * (n_vars + 1) // 2
+        if (
+            plan.outer_count == 1
+            and n_obs > 0
+            and n_vars > 1
+            and pairs * n_obs >= policy.parallel_threshold
+        ):
+            workers = min(n_vars, policy.requested_workers())
+        return Self(n_obs, n_vars, workers)
+
+    @always_inline
+    def for_each[Row: def(Int) -> None](self, row: Row):
+        var n_vars = self.n_vars
+        var workers = self.workers
+        if workers == 1:
+            for i in range(n_vars):
+                row(i)
+            return
+
+        # Consecutive triangle rows get shorter. Round-robin balances them
+        # while each pair (including its mirror) belongs to just one worker.
+        def worker(index: Int) {imm row, imm n_vars, imm workers}:
+            for i in range(index, n_vars, workers):
+                row(i)
+
+        parallelize(worker, workers)
 
 
 @always_inline
