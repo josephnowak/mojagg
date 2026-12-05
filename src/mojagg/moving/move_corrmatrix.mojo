@@ -11,6 +11,7 @@ from mojagg.drivers.guvectorize import (
     GUVectorizePlan,
 )
 from mojagg.moving.moving_matrix_helpers import (
+    MovingMatrixRows,
     _first_observation_shift,
     _leading_rows_shift,
     _move_corr_pair,
@@ -30,79 +31,84 @@ struct MoveCorrMatrixKernel[dtype: DType](GUFuncKernel, ImplicitlyCopyable):
         ],
     ]
 
-    var n_vars: Int
-    var n_obs: Int
+    var rows: MovingMatrixRows
     var window: Int
     var min_count: Int
 
     def __init__(out self, window: Int, min_count: Int):
-        self.n_vars = 0
-        self.n_obs = 0
+        self.rows = MovingMatrixRows(0, 0, 1)
         self.window = window
         self.min_count = min_count
 
     def prepare[
         N: Int
     ](mut self, plan: GUVectorizePlan[N], policy: DispatchPolicy):
-        self.n_obs = plan.operands[0].core_shape[0]
-        self.n_vars = plan.operands[0].core_shape[1]
+        self.rows = MovingMatrixRows.from_plan[N](plan, policy)
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):
         var input, output = tensors
         var source = input.read_span()
         var destination = output.write_span()
-        var leading_rows = min(self.window, max(self.min_count, 1))
+        var n_obs = self.rows.n_obs
+        var n_vars = self.rows.n_vars
+        var window = self.window
+        var min_count = self.min_count
+        var leading_rows = min(window, max(min_count, 1))
 
-        for i in range(self.n_vars):
+        def row(
+            i: Int,
+        ) {
+            imm source,
+            imm destination,
+            imm n_obs,
+            imm n_vars,
+            imm window,
+            imm min_count,
+            imm leading_rows,
+        }:
             var shift_i: Float64
-            if leading_rows == self.n_obs:
+            if leading_rows == n_obs:
                 shift_i = _first_observation_shift[Self.dtype](
-                    source, self.n_obs, self.n_vars, i
+                    source, n_obs, n_vars, i
                 )
             else:
                 shift_i = _leading_rows_shift[Self.dtype](
-                    source,
-                    self.n_obs,
-                    self.n_vars,
-                    i,
-                    leading_rows,
+                    source, n_obs, n_vars, i, leading_rows
                 )
-            for j in range(i, self.n_vars):
+            for j in range(i, n_vars):
                 var shift_j: Float64
-                if leading_rows == self.n_obs:
+                if leading_rows == n_obs:
                     shift_j = _first_observation_shift[Self.dtype](
-                        source, self.n_obs, self.n_vars, j
+                        source, n_obs, n_vars, j
                     )
                 else:
                     shift_j = _leading_rows_shift[Self.dtype](
-                        source,
-                        self.n_obs,
-                        self.n_vars,
-                        j,
-                        leading_rows,
+                        source, n_obs, n_vars, j, leading_rows
                     )
                 _move_corr_pair[Self.dtype](
                     source,
                     destination,
-                    self.n_obs,
-                    self.n_vars,
+                    n_obs,
+                    n_vars,
                     i,
                     j,
-                    self.window,
-                    self.min_count,
+                    window,
+                    min_count,
                     shift_i,
                     shift_j,
                 )
-                if leading_rows == self.n_obs:
+                if leading_rows == n_obs:
                     _move_corr_pair_full_final[Self.dtype](
                         source,
                         destination,
-                        self.n_obs,
-                        self.n_vars,
+                        n_obs,
+                        n_vars,
                         i,
                         j,
-                        self.min_count,
+                        min_count,
                         shift_i,
                         shift_j,
                     )
+
+        self.rows.for_each(row)

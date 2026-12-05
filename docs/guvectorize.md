@@ -154,9 +154,14 @@ worker count at the number of outer positions. Dense grouping estimates work
 as `n + g`; quantiles with multiple requests use a size-based `n log n`
 estimate. Predicate scheduling can avoid the pool when a bounded prefix scan
 already resolves every result. Static matrices estimate pair-by-observation
-work. Matrix batches use aggregate work and honor `parallel_min_groups`.
-A single matrix can schedule disjoint pair tiles based on its own work,
-without reordering any pair's accumulation.
+work; static matrix batches use aggregate work and honor `parallel_min_groups`.
+A single static matrix can schedule disjoint pair tiles based on its own
+work. The rolling and exponentially weighted matrix kernels share an
+upper-triangle row scheduler for single matrices. It launches workers when
+the number of variable pairs (including the diagonal) times observations
+meets `parallel_threshold`. Each worker writes both entries for a pair and
+preserves its time order. Batches keep the default outer schedule and
+never launch pair workers.
 
 A kernel can opt into a `CoreSplit` strategy for a long unary core with a
 scalar result. Floating-input `nancount` is the first consumer. The driver

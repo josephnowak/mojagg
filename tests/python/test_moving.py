@@ -365,3 +365,43 @@ def test_exponential_interleaved_moments(name, dtype, min_weight):
             np.testing.assert_array_equal(
                 actual, operation(*contiguous, axis=-1, **kwargs).swapaxes(1, -1)
             )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["move_covmatrix", "move_corrmatrix", "move_exp_nancovmatrix", "move_exp_nancorrmatrix"],
+)
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_moving_matrix_parallel_pairs_match_serial_and_numbagg(name, dtype):
+    rng = np.random.default_rng(519)
+    values = rng.normal(size=(41, 7)).astype(dtype)
+    values[::7, ::2] = np.nan
+    values[:, 1] = np.nan
+    exponential = name.startswith("move_exp")
+    operation = getattr(mojagg, name)
+
+    for data in (values, values[::-1, ::-1], np.stack((values, values[::-1]))):
+        if exponential:
+            weights = np.resize(np.array([0.125, 0.25, 0.375], dtype=dtype), data.shape[-2])
+            kwargs = {"alpha": weights, "min_weight": dtype(0.125)}
+        else:
+            kwargs = {"window": 11, "min_count": 4}
+        with mojagg.config(threads=1):
+            serial = operation(data, **kwargs)
+        expected = _numbagg_move(name, data, **kwargs)
+        assert serial.shape == expected.shape == (*data.shape, data.shape[-1])
+        assert serial.dtype == expected.dtype == dtype
+        np.testing.assert_allclose(serial, expected, rtol=3e-4, atol=1e-5, equal_nan=True)
+        with mojagg.config(threads=3, parallel_threshold=1, parallel_min_groups=2):
+            np.testing.assert_array_equal(operation(data, **kwargs), serial)
+
+    # Test the full-window finalizer for trailing kernels and an empty
+    # observation axis for exponential kernels.
+    if exponential:
+        data, kwargs = values[:0], {"alpha": dtype(0.25)}
+    else:
+        data, kwargs = values, {"window": len(values), "min_count": len(values)}
+    with mojagg.config(threads=1):
+        serial = operation(data, **kwargs)
+    with mojagg.config(threads=3, parallel_threshold=1):
+        np.testing.assert_array_equal(operation(data, **kwargs), serial)
