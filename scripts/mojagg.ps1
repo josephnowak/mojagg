@@ -52,7 +52,7 @@ Commands:
   format        Format Python and Mojo sources through Pixi.
   bench-codspeed
                 Build the extension and run the lightweight CodSpeed suite.
-  bench-public  Build the extension and run the manual HTML comparison.
+  bench-public  Build and benchmark, or regenerate HTML with --from-json.
   bench-parallel-threshold
                 Run the standalone Mojo serial/parallel threshold benchmark.
   bench-quantile-select
@@ -352,7 +352,13 @@ run_pixi bench-codspeed "\$@"
         @'
 ensure_pixi
 "\$PIXI" install --locked
-run_pixi build-ext
+render_only=false
+for arg in "\$@"; do
+    case "\$arg" in --from-json|--from-json=*) render_only=true ;; esac
+done
+if [ "\$render_only" = false ]; then
+    run_pixi build-ext
+fi
 PYTHONPATH=python run_pixi python benchmarks/public_benchmark.py "\$@"
 '@
         break

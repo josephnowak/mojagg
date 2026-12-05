@@ -24,6 +24,19 @@ python benchmarks/public_benchmark.py \
   --output docs/benchmarks/latest/index.html
 ```
 
+To update the standalone dashboard from recorded timings without running the
+benchmark again, use the saved JSON as the input:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 bench-public `
+  --from-json docs/benchmarks/results.json --output docs/benchmarks/index.html
+```
+
+The results table pairs mojagg and numbagg by operation and workload. Expand a
+row to see both libraries' timings, allocation, verification and error details.
+Ratios divide numbagg by mojagg, so values above 1 favor mojagg. Unverified
+timings stay visible but do not count toward the overview or charts.
+
 `codspeed/` is intentionally separate. It contains only moderate deterministic
 hot paths for release-to-release regression tracking and is the suite used by
 `.github/workflows/codspeed.yml`.
