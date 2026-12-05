@@ -12,10 +12,11 @@ NaN-aware reductions, grouped operations, rolling windows, and matrix statistics
 
 `mojagg` is a high-performance numerical library that provides a drop-in, compiled alternative to [numbagg](https://github.com/numbagg/numbagg). It implements fast, NaN-aware reductions, grouped aggregations, rolling windows, and matrix statistics written in [Mojo](https://www.modular.com/mojo) and compiled ahead-of-time (AOT) into a native extension.
 
-- **100% numbagg compatibility:** Identical function names, keyword signatures, and NaN/NaT semantics validated against numbagg's test suite.
+- **numbagg-compatible API:** Familiar function names, keyword signatures, and missing-value behavior, tested against numbagg. See the dtype notes below for documented differences.
 - **Zero JIT compilation latency:** Kernels are pre-compiled into native machine code. Unlike Numba, there is no first-call compilation delay.
 - **Python-first distribution:** Distributed as standard binary wheels (`pip install mojagg`). End users do not need Mojo or a local compiler toolchain installed.
 - **Drop-in registration:** Seamlessly integrates with [xarray](https://github.com/pydata/xarray) and existing numbagg pipelines via `mojagg.register()` or `mojagg.patch()`.
+- **[See benchmark results](#benchmark-results--analysis):** Compare mojagg with numbagg by operation and workload, including inputs up to 3 GiB.
 
 ---
 
@@ -52,10 +53,10 @@ pip install mojagg
 ```
 
 ### Requirements
-- Python `>= 3.10`
+- Python 3.10–3.15 are covered by the CI and release build matrices.
 - NumPy `>= 2.0`
 - Pre-compiled wheels include all native kernels; no Mojo installation is required for normal use.
-- Binary wheels are currently available for Linux and Apple Silicon macOS. Windows users should install and run `mojagg` inside Ubuntu WSL.
+- Release wheels target Linux x86-64, Linux ARM64, and Apple Silicon macOS. Windows users should install and run `mojagg` inside Ubuntu WSL.
 
 ### Quick Start
 
@@ -153,7 +154,7 @@ numbagg's `float64` rounding of large `uint64` values.
 ### Semantics & Contracts
 - **Axes & Broadcasting:** Full support for integer axes, `axis=None`, and generalized broadcasting matching NumPy/numbagg rules.
 - **Degrees of Freedom:** `nanvar` and `nanstd` follow the numbagg default of `ddof=1`.
-- **Grouped Labels:** Grouped operations expect dense, non-negative integer labels.
+- **Grouped Labels:** Non-negative integer labels index the dense output; negative labels are ignored.
 - **Quantiles:** `nanquantile` supports both scalar quantiles and vector quantiles (where the quantile dimension appears as the leading axis of the output).
 - **Dtype Preservation:** Matches numbagg's exact return types, including preserving input float types across predicate operations.
 
@@ -223,6 +224,11 @@ Compiled Mojo Kernel (src/mojagg/nanfuncs/, groupby/, moving/)
 
 For an in-depth explanation of descriptor ownership, core axes, and memory layout, see the [guvectorize Driver Reference](docs/guvectorize.md).
 
+Supported layouts can batch adjacent cores into SIMD lanes without transposing
+the input. Rolling moment kernels preserve the order of per-window updates,
+while parallel scheduling distributes independent work across cores or matrix
+tiles. Large floating-point `nancount` cores can also split into exact partial counts.
+
 ---
 
 ## Benchmark Results & Analysis
@@ -232,7 +238,11 @@ Platinum 8375C, eight CPUs available) with both mojagg and numbagg 0.9.4
 configured for eight threads. It covered 28 workloads and 46 operations,
 with inputs up to 3 GiB, two warm-ups, and five timed calls per measurement.
 
-**[Interactive dashboard](docs/benchmarks/index.html)** · **[Raw JSON results](docs/benchmarks/results.json)**
+**[Interactive dashboard (HTML)](docs/benchmarks/index.html)** · **[Raw JSON results](docs/benchmarks/results.json)**
+
+On GitHub, download `index.html` from the file view and open it in your
+browser. The dashboard lets you compare timings and expand rows to inspect
+allocation, numerical verification, and any errors.
 
 ### Performance Overview
 
@@ -279,7 +289,7 @@ An honest assessment of `mojagg` compared to `numbagg`:
 2. **Maintenance Complexity:** Writing generic, type-safe Mojo drivers with manual SIMD intrinsics is more complex than maintaining high-level Numba code.
 3. **Driver Scratch Copies:** Cores with unsupported strides require scratch staging.
 4. **Preserved Numbagg Dtype Quirks:** Retains numbagg's convention of returning input dtypes for predicate reductions for 100% compatibility, adding complexity to the Python binding.
-5. **No Native Windows Toolchain Yet:** Mojo compilation is currently Linux-oriented (Windows contributors develop via WSL).
+5. **No Native Windows Wheels:** Windows users and contributors run mojagg in Ubuntu WSL.
 
 ---
 
@@ -318,6 +328,9 @@ Contributors working on Windows use the unified PowerShell wrapper, which transp
 # Verify environment and dependencies
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 doctor
 
+# Refresh locked dependencies
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 update
+
 # Build native extension
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 build
 
@@ -335,13 +348,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 lint
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/mojagg.ps1 bench-public --profile quick
 ```
 
+The default environment uses Python 3.14 with Mojo 1.2 and MAX 26.7.
+Use `--env py315` to build or test with Python 3.15. That environment
+keeps Mojo 1.1 and MAX 26.6 because the newer Modular packages require
+Python below 3.15.
+
 Native builds are incremental. Python-only changes reuse the existing
 extensions, changes confined to one Mojo family rebuild that family, and
 changes to shared Mojo code rebuild all families. A changed toolchain,
 Python ABI, or CPU target also invalidates the affected extensions. The build
 reports which extensions it reused and how long each compilation took.
 Use `scripts/mojagg.ps1 build --force` to invoke Mojo for every requested
-extension. Development, benchmark, and wheel builds still use `-O3`.
+extension. Builds use `-O3` and compile independent extensions in parallel.
+The moving extension disables implicit floating-point fusion to preserve
+rounding in rolling moments across CPU targets.
 
 ---
 

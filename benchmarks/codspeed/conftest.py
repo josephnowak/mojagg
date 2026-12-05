@@ -17,9 +17,11 @@ import pytest
 _SEED = 7
 
 
-def _nan_values(shape: tuple[int, ...], *, stride: int = 97, dtype: Any = np.float64):
+def _nan_values(
+    shape: tuple[int, ...], *, stride: int = 97, dtype: Any = np.float64, seed: int = _SEED
+):
     """Deterministic array with NaNs injected on a fixed flat stride."""
-    rng = np.random.default_rng(_SEED)
+    rng = np.random.default_rng(seed)
     values = rng.normal(1.0, 0.25, size=shape).astype(dtype)
     values.reshape(-1)[::stride] = np.nan
     return values
@@ -126,7 +128,7 @@ MOVING_WINDOWS = {
 def moving_pair() -> tuple[np.ndarray, np.ndarray]:
     """Two independent series, for the unary and the pairwise window kernels."""
     first = _nan_values((8, 8_192), stride=89)
-    second = _nan_values((8, 8_192), stride=83) * -0.5
+    second = _nan_values(first.shape, stride=83, seed=_SEED + 1) * -0.5
     return first, second
 
 
