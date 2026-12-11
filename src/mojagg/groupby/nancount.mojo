@@ -28,7 +28,8 @@ struct GroupNanCount[value_t: DType, label_t: DType](
     comptime Signature = Tuple[
         CoreView[Self.value_t, False, CoreSpec[Flat[Dim[0]]], True],
         CoreView[Self.label_t, False, CoreSpec[Flat[Dim[0]]], True],
-        CoreView[Self.value_t, True, CoreSpec[Dim[1]]],
+        # Counts are int64 whatever the values' dtype (numbagg >= 0.10).
+        CoreView[DType.int64, True, CoreSpec[Dim[1]]],
     ]
 
     @staticmethod
@@ -59,7 +60,7 @@ struct GroupNanCount[value_t: DType, label_t: DType](
                 )
                 > 0
             ):
-                return groups * width * size_of[Scalar[Self.value_t]]()
+                return groups * width * size_of[Int64]()
         return 0
 
     def bind_workspace(mut self, address: Int):
@@ -69,13 +70,13 @@ struct GroupNanCount[value_t: DType, label_t: DType](
     @always_inline
     def increments[
         width: Int
-    ](values: SIMD[Self.value_t, width],) -> SIMD[Self.value_t, width]:
+    ](values: SIMD[Self.value_t, width],) -> SIMD[DType.int64, width]:
         comptime if Self.value_t.is_floating_point():
             return isnan(values).select(
-                SIMD[Self.value_t, width](0), SIMD[Self.value_t, width](1)
+                SIMD[DType.int64, width](0), SIMD[DType.int64, width](1)
             )
         else:
-            return SIMD[Self.value_t, width](1)
+            return SIMD[DType.int64, width](1)
 
     @always_inline
     def __call__(mut self, tensors: Self.Signature):
@@ -92,7 +93,7 @@ struct GroupNanCount[value_t: DType, label_t: DType](
             ](i: Int, _evl: Int) {
                 imm source, imm label_ptr, imm destination, imm label_step
             }:
-                var increments = SIMD[Self.value_t, lanes](1)
+                var increments = SIMD[DType.int64, lanes](1)
                 comptime if Self.value_t.is_floating_point():
                     increments = Self.increments[lanes](
                         source.unsafe_load[width=lanes](i)
@@ -110,7 +111,7 @@ struct GroupNanCount[value_t: DType, label_t: DType](
             for i in range(values.length):
                 var label = Int(label_ptr[unsafe_offset=i * label_step])
                 if label >= 0:
-                    var increment = Scalar[Self.value_t](1)
+                    var increment = Int64(1)
                     comptime if Self.value_t.is_floating_point():
                         increment = Self.increments[1](
                             source[unsafe_offset=offset]
@@ -138,12 +139,12 @@ struct GroupNanCount[value_t: DType, label_t: DType](
         var source = values.read_ptr()
         var label_ptr = labels.read_ptr()
         var destination = output.write_ptr()
-        var counts = Pointer[
-            mut=True, Scalar[Self.value_t], MutUntrackedOrigin
-        ](unsafe_from_address=self.counts_address)
+        var counts = Pointer[mut=True, Int64, MutUntrackedOrigin](
+            unsafe_from_address=self.counts_address
+        )
         for column in range(0, consumed, width):
             # Keep each label's lane counts adjacent while scattering.
-            initialize_core[Self.value_t, OutputInit.ZERO](
+            initialize_core[DType.int64, OutputInit.ZERO](
                 self.counts_address, groups * width
             )
             var offset = column

@@ -35,12 +35,11 @@ def _matrix_func(
 
     orig_dtype = a.dtype
     if orig_dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
-        if not np.issubdtype(orig_dtype, np.number):
-            raise TypeError(f"Unsupported dtype for matrix operation: {orig_dtype}")
-        if np.can_cast(orig_dtype, np.dtype(np.float32), casting="safe"):
-            target_dtype = np.dtype(np.float32)
-        elif np.can_cast(orig_dtype, np.dtype(np.float64), casting="same_kind"):
+        # numbagg's float_result: bool and integers -> float64; float16 -> float32.
+        if orig_dtype.kind in "biu":
             target_dtype = np.dtype(np.float64)
+        elif orig_dtype == np.dtype(np.float16):
+            target_dtype = np.dtype(np.float32)
         else:
             raise TypeError(f"Unsupported dtype for matrix operation: {orig_dtype}")
         a = a.astype(target_dtype)

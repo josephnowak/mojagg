@@ -84,6 +84,15 @@ def nan_extreme_contiguous[
         var any_valid = has_valid_mask.reduce_or()
         if not any_valid:
             result = nan_or_zero[dtype]()
+        elif result == 0:
+            # Equal values keep the first occurrence (numbagg >= 0.10), so the
+            # sign of a zero tie follows input order. Lanes and the horizontal
+            # reduction may pick either zero; only zeros compare equal while
+            # differing in bits, so rescan just for them.
+            for i in range(len(values)):
+                if values[i] == 0:
+                    result = values[i]
+                    break
     return result
 
 

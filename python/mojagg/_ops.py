@@ -39,6 +39,19 @@ def _prepare_moving_array(a: np.ndarray, name: str) -> np.ndarray:
     return a
 
 
+def _axis_tuple(axis) -> tuple[int, ...]:
+    """Normalize any axis spelling numpy accepts into a tuple of ints.
+
+    numbagg (>=0.10) takes ``SupportsIndex | Sequence[SupportsIndex]``: a Python
+    int, a numpy integer and a 0-d array are single axes, while a tuple, list,
+    range or 1-d array is a set of them. Bounds are validated by the caller.
+    """
+    try:
+        return (index(axis),)
+    except TypeError:
+        return tuple(index(ax) for ax in axis)
+
+
 def _parse_window_min_count(window, min_count) -> tuple[int, int]:
     window = index(window)
     if min_count is None:
@@ -46,6 +59,10 @@ def _parse_window_min_count(window, min_count) -> tuple[int, int]:
     min_count = index(min_count)
     if min_count < 0:
         raise ValueError(f"min_count must be positive: {min_count}")
+    if min_count > window:
+        # numbagg, pandas and bottleneck reject an unsatisfiable min_count rather
+        # than returning an all-NaN result.
+        raise ValueError(f"min_count ({min_count}) cannot be greater than window ({window})")
     return window, min_count
 
 

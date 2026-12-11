@@ -27,6 +27,7 @@ comptime F64 = DType.float64
 comptime F32 = DType.float32
 comptime I64 = DType.int64
 comptime I32 = DType.int32
+comptime U64 = DType.uint64
 
 
 struct ReduceCase[name_: StaticString](NativeCase):
@@ -36,7 +37,6 @@ struct ReduceCase[name_: StaticString](NativeCase):
     def invoke[
         dtype: DType, labels: DType
     ](call: NativeCall) raises -> PythonObject:
-        comptime extrema_dtype = I64 if dtype == I32 else dtype
         comptime if Self.name == "allnan":
             comptime Op = AllNan[dtype]
             return run(call, Op(), Op.Signature())
@@ -56,10 +56,10 @@ struct ReduceCase[name_: StaticString](NativeCase):
             comptime Op = NanCount[dtype]
             return run(call, Op(), Op.Signature())
         elif Self.name == "nanmin":
-            comptime Op = NanMin[dtype, extrema_dtype]
+            comptime Op = NanMin[dtype]
             return run(call, Op(), Op.Signature())
         elif Self.name == "nanmax":
-            comptime Op = NanMax[dtype, extrema_dtype]
+            comptime Op = NanMax[dtype]
             return run(call, Op(), Op.Signature())
         elif Self.name == "nanargmin":
             comptime Op = NanArgMin[dtype]
@@ -101,16 +101,30 @@ def PyInit_nanfuncs_native() abi("C") -> PythonObject:
     try:
         var m = PythonModuleBuilder("nanfuncs_native")
         var dtypes = Python.dict()
-        register_native[ReduceCase["allnan"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["anynan"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["nansum"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["nanprod"], F64, F32, I64, I32](m, dtypes)
+        register_native[ReduceCase["allnan"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
+        register_native[ReduceCase["anynan"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
+        register_native[ReduceCase["nansum"], F64, F32, I64, U64](m, dtypes)
+        register_native[ReduceCase["nanprod"], F64, F32, I64, U64](m, dtypes)
         register_native[ReduceCase["nanmean"], F64, F32](m, dtypes)
-        register_native[ReduceCase["nancount"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["nanmin"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["nanmax"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["nanargmin"], F64, F32, I64, I32](m, dtypes)
-        register_native[ReduceCase["nanargmax"], F64, F32, I64, I32](m, dtypes)
+        register_native[ReduceCase["nancount"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
+        register_native[ReduceCase["nanmin"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
+        register_native[ReduceCase["nanmax"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
+        register_native[ReduceCase["nanargmin"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
+        register_native[ReduceCase["nanargmax"], F64, F32, I64, I32, U64](
+            m, dtypes
+        )
         register_native[ReduceCase["nanquantile"], F64](m, dtypes)
         register_native[ParameterCase["ffill"], F64, F32, I64, I32](m, dtypes)
         register_native[ParameterCase["bfill"], F64, F32, I64, I32](m, dtypes)

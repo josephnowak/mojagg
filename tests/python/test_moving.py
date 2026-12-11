@@ -18,12 +18,23 @@ def _numbagg_move(name, *arrays, **kwargs):
             mojagg.register()
 
 
+def _assert_both_reject_min_count(name, *arrays, window, min_count):
+    """numbagg >= 0.10 rejects an unsatisfiable ``min_count > window``."""
+    with pytest.raises(ValueError, match="cannot be greater than window"):
+        getattr(mojagg, name)(*arrays, window=window, min_count=min_count)
+    with pytest.raises(ValueError, match="cannot be greater than window"):
+        _numbagg_move(name, *arrays, window=window, min_count=min_count, axis=-1)
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("window", [1, 3, 8, 9])
 @pytest.mark.parametrize("min_count", [None, 0, 1, 3])
 def test_move_sum_matches_numbagg(dtype, window, min_count):
     values = np.arange(23, dtype=dtype) - dtype(7)
     values[[1, 8, 17]] = np.nan
+    if min_count is not None and min_count > window:
+        _assert_both_reject_min_count("move_sum", values, window=window, min_count=min_count)
+        return
 
     actual = mojagg.move_sum(
         values,
@@ -78,6 +89,8 @@ def test_move_sum_validates_window_and_min_count():
         mojagg.move_sum(values, window=6)
     with pytest.raises(ValueError, match="one axis"):
         mojagg.move_sum(values, window=3, axis=(0, 0))
+    with pytest.raises(ValueError, match=r"min_count \(4\) cannot be greater than window \(3\)"):
+        mojagg.move_sum(values, window=3, min_count=4)
 
 
 def test_move_sum_float32_repeated_window_matches_numbagg():
@@ -117,6 +130,9 @@ def test_move_sum_float16_promotes_to_float32():
 def test_moving_unary_matches_numbagg(name, dtype, window, min_count):
     values = np.arange(23, dtype=dtype) - dtype(7)
     values[[1, 8, 17]] = np.nan
+    if min_count is not None and min_count > window:
+        _assert_both_reject_min_count(name, values, window=window, min_count=min_count)
+        return
 
     actual = getattr(mojagg, name)(
         values,
@@ -152,6 +168,9 @@ def test_moving_binary_matches_numbagg(name, dtype, window, min_count):
     second = first * dtype(0.5) + dtype(3)
     first[[1, 8, 17]] = np.nan
     second[[4, 8, 19]] = np.nan
+    if min_count is not None and min_count > window:
+        _assert_both_reject_min_count(name, first, second, window=window, min_count=min_count)
+        return
 
     actual = getattr(mojagg, name)(
         first,
@@ -225,7 +244,7 @@ def test_moving_binary_broadcast_and_axis(name):
 
 def test_moving_binary_empty_axis_is_rejected():
     values = np.arange(5, dtype=np.float64)
-    with pytest.raises(ValueError, match="empty tuple"):
+    with pytest.raises(ValueError, match="cannot be empty"):
         mojagg.move_cov(values, values, window=3, axis=())
 
 
@@ -265,7 +284,7 @@ def test_rolling_interleaved_moments(name, dtype, columns):
         ):
             arrays = (x, y) if name in {"move_cov", "move_corr"} else (x,)
             contiguous = tuple(np.ascontiguousarray(v.swapaxes(1, -1)) for v in arrays)
-            for window, min_count in ((5, 3), (35, 36)):
+            for window, min_count in ((5, 3), (35, 35)):
                 kwargs = {"window": window, "min_count": min_count}
                 actual = operation(*arrays, axis=1, **kwargs)
                 expected = _numbagg_move(name, *arrays, axis=1, **kwargs)
@@ -290,7 +309,7 @@ def test_rolling_short_rows_match_single_core(name, dtype, length):
     operation = getattr(mojagg, name)
     arrays = (a, b) if name in {"move_cov", "move_corr"} else (a,)
 
-    for min_count in (12, 24, 25):
+    for min_count in (12, 23, 24):
         kwargs = {"window": 24, "min_count": min_count}
         expected = _numbagg_move(name, *arrays, axis=-1, **kwargs)
         with mojagg.config(threads=1):

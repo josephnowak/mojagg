@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from mojagg import _native
-from mojagg._ops import _min_weight, _prepare_alpha_dtype, _prepare_moving_array
+from mojagg._ops import _axis_tuple, _min_weight, _prepare_alpha_dtype, _prepare_moving_array
 from mojagg.config import get_config
 from mojagg.moving import _normalize_axis
 
@@ -47,7 +47,7 @@ def _move_exp_unary(
     op: str,
 ) -> np.ndarray:
     values = np.asarray(a)
-    normalized_axis = _normalize_axis(axis, values.ndim, op)
+    normalized_axis = _normalize_axis(axis, values.ndim, op, only_one="Only one axis can be passed")
     if normalized_axis is None:
         return values
 
@@ -79,12 +79,10 @@ def _move_exp_binary(
 ) -> np.ndarray:
     values1 = np.asarray(a1)
     values2 = np.asarray(a2)
-    normalized_axis = _normalize_axis(axis, values1.ndim, op, n_arrays=2)
-    if normalized_axis is None:
-        raise ValueError(
-            "`axis` cannot be an empty tuple when passing more than one array; "
-            "since we default to returning the input."
-        )
+    normalized_axis = _normalize_axis(
+        axis, values1.ndim, op, n_arrays=2, only_one="Only one axis can be passed"
+    )
+    assert normalized_axis is not None  # empty axes raise for two arrays
 
     values1 = _prepare_moving_array(values1, op)
     values2 = _prepare_moving_array(values2, op)
@@ -93,7 +91,7 @@ def _move_exp_binary(
             f"{op} requires inputs with the same dtype; got {values1.dtype} and {values2.dtype}"
         )
 
-    requested_axis = axis[0] if isinstance(axis, tuple) else axis
+    requested_axis = _axis_tuple(axis)[0]
     axis1 = normalized_axis
     axis2 = int(np.lib.array_utils.normalize_axis_index(requested_axis, values2.ndim))
     if values1.shape[axis1] != values2.shape[axis2]:

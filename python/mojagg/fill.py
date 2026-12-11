@@ -8,16 +8,16 @@ from typing import Any
 import numpy as np
 
 from mojagg import _native
+from mojagg._ops import _axis_tuple
 from mojagg.config import get_config
 
 
-def _normalize_fill_axes(axis, ndim: int) -> tuple[int, ...]:
-    if isinstance(axis, tuple):
-        axes = np.lib.array_utils.normalize_axis_tuple(axis, ndim)
-        if not axes:
-            raise ValueError("fill requires at least one axis")
-        return axes
-    return (np.lib.array_utils.normalize_axis_index(axis, ndim),)
+def _normalize_fill_axes(axis, ndim: int, name: str) -> tuple[int]:
+    # Filling runs along a single axis, in any spelling numpy accepts.
+    axes = _axis_tuple(axis)
+    if len(axes) != 1:
+        raise ValueError(f"exactly one axis can be passed to {name}; got {axis}")
+    return (np.lib.array_utils.normalize_axis_index(axes[0], ndim),)
 
 
 def _fill(
@@ -30,7 +30,7 @@ def _fill(
     if not np.issubdtype(a.dtype, np.number):
         raise TypeError(f"Unsupported dtype for fill operation: {a.dtype}")
 
-    axes = _normalize_fill_axes(axis, a.ndim)
+    axes = _normalize_fill_axes(axis, a.ndim, "bfill" if is_backward else "ffill")
 
     if limit is None:
         limit = int(np.prod([a.shape[axis] for axis in axes], dtype=np.int64))

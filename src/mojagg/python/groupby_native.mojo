@@ -65,9 +65,7 @@ struct GroupCase[op: StaticString, reuse_signed: Bool](NativeCase):
             )
         elif Self.op == "group_nancount":
             comptime Op = GroupNanCount[dtype, labels]
-            return run(
-                call, Op(), Op.Signature(), bindings, unsigned_value_bits
-            )
+            return run(call, Op(), Op.Signature(), bindings)
         elif Self.op == "group_nanmin" or Self.op == "group_nanmax":
             comptime Op = GroupNanMinMax[
                 dtype, labels, Self.op == "group_nanmax"
@@ -130,10 +128,18 @@ def PyInit_groupby_native() abi("C") -> PythonObject:
         var supported = Python.dict()
         # Modular arithmetic, counts, bit copies and zero checks are
         # sign-independent. Ordering and mean still need unsigned kernels.
-        _register_numeric["group_nansum", reuse_signed=True](m, supported)
-        _register["group_nanmean", F64, F32, U64, U32](m, supported)
-        _register_numeric["group_nanprod", reuse_signed=True](m, supported)
-        _register_numeric["group_nancount", reuse_signed=True](m, supported)
+        # Sums accumulate in int64/uint64 (numbagg's ``sum_result``); integer
+        # means run as float64. The facade promotes narrower inputs.
+        _register["group_nansum", F64, F32, I64, U64, reuse_signed=True](
+            m, supported
+        )
+        _register["group_nanmean", F64, F32](m, supported)
+        _register["group_nanprod", F64, F32, I64, U64, reuse_signed=True](
+            m, supported
+        )
+        # Counts are int64 for every values dtype, so unsigned inputs cannot
+        # reuse the signed kernels' matching value/output bit layout.
+        _register_numeric["group_nancount"](m, supported)
         _register_numeric["group_nanmin"](m, supported)
         _register_numeric["group_nanmax"](m, supported)
         _register_numeric["group_nanargmin"](m, supported)
@@ -144,9 +150,9 @@ def PyInit_groupby_native() abi("C") -> PythonObject:
         _register_numeric["group_nanall", reuse_signed=True](m, supported)
         _register["group_nanvar", F64, F32](m, supported)
         _register["group_nanstd", F64, F32](m, supported)
-        _register_numeric["group_nansum_of_squares", reuse_signed=True](
-            m, supported
-        )
+        _register[
+            "group_nansum_of_squares", F64, F32, I64, U64, reuse_signed=True
+        ](m, supported)
         return finish_module(m, supported)
     except e:
         abort(String("failed to create groupby_native: ", e))

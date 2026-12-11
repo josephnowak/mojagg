@@ -210,7 +210,9 @@ def test_group_nansum_skips_negative_labels():
 
 
 def test_group_nansum_rejects_undersized_output():
-    with pytest.raises(ValueError, match="maximum label"):
+    with pytest.raises(
+        ValueError, match=r"num_labels \(3\) must be greater than the largest label \(3\)"
+    ):
         mojagg.group_nansum(np.ones(2), np.array([0, 3]), num_labels=3)
 
 
@@ -284,11 +286,6 @@ GROUPED_BOOL_UNSUPPORTED_FUNCTIONS = [
 def _numbagg_group_result(function_name, values, labels, **kwargs):
     import numbagg
 
-    if function_name == "group_nanmean" and values.dtype.kind in "bi":
-        # Signed and bool cases test the float-promotion path from the source
-        # snapshot. Wide unsigned cases use the locked numbagg's integer path.
-        values = values.astype(np.float64)
-
     registered = mojagg.is_registered()
     mojagg.unregister()
     try:
@@ -316,8 +313,6 @@ def test_group_remaining_functions_parity(function_name, dtype, label_dtype):
 
     actual = getattr(mojagg, function_name)(values, labels, **kwargs)
     expected = _numbagg_group_result(function_name, values, labels, **kwargs)
-    if function_name == "group_nanmean" and np.issubdtype(dtype, np.integer):
-        expected = expected.astype(dtype)
 
     assert actual.dtype == expected.dtype
     assert actual.shape == expected.shape
@@ -348,10 +343,12 @@ def test_group_uint64_preserves_bits_above_float64_precision():
         (mojagg.group_nansum, [1, 1, maximum]),
         (mojagg.group_nanmin, [high, 2, maximum]),
         (mojagg.group_nanmax, [high + 1, maximum, maximum]),
-        (mojagg.group_nanargmax, [1, 2, 4]),
-        (mojagg.group_nanmean, [0, 0, maximum]),
     ):
         np.testing.assert_array_equal(function(values, labels), np.array(expected, dtype=np.uint64))
+    # Positions are int64 whatever the values' dtype.
+    np.testing.assert_array_equal(
+        mojagg.group_nanargmax(values, labels), np.array([1, 2, 4], dtype=np.int64)
+    )
 
 
 @pytest.mark.parametrize(
@@ -388,12 +385,21 @@ def test_group_unsigned_shared_kernels(name, reduce, dtype, label_dtype, layout)
         labels = labels[:0]
 
     num_labels = 6
+    # Sums accumulate in uint64 and counts are int64 (numbagg >= 0.10); the
+    # other operations keep the values' dtype.
+    if name in {"group_nansum", "group_nansum_of_squares", "group_nanprod"}:
+        result_dtype = np.dtype(np.uint64)
+    elif name == "group_nancount":
+        result_dtype = np.dtype(np.int64)
+    else:
+        result_dtype = np.dtype(dtype)
+    mask = (1 << (result_dtype.itemsize * 8)) - 1
     expected = np.array(
         [
-            [reduce([int(x) for x in row[labels == g]]) & maximum for g in range(num_labels)]
+            [reduce([int(x) for x in row[labels == g]]) & mask for g in range(num_labels)]
             for row in values
         ],
-        dtype=dtype,
+        dtype=result_dtype,
     )
     with mojagg.config(threads=2, parallel_threshold=1, parallel_min_groups=1):
         actual = getattr(mojagg, name)(values, labels, axis=-1, num_labels=num_labels)
@@ -410,7 +416,7 @@ def test_group_unsigned_native_rejects_non_native_byte_order(dtype):
     values = np.array([1, 2], dtype=np.dtype(dtype).newbyteorder("S"))
     labels = np.array([0, 1], dtype=np.int32)
     with pytest.raises(Exception, match=f"expected native-endian dtype {values.dtype.name}"):
-        _native.groupby.group_nansum((values, labels), ((0,), (0,)), (2, 1), mojagg.get_config())
+        _native.groupby.group_nanfirst((values, labels), ((0,), (0,)), (2, 1), mojagg.get_config())
 
 
 @pytest.mark.parametrize("function_name", GROUPED_REST_FUNCTIONS)
@@ -498,8 +504,11 @@ def test_group_nanmean_integer_input_matches_numbagg(dtype):
     labels = np.array([0, 0, 1, 1, 2], dtype=np.int32)
 
     actual = mojagg.group_nanmean(values, labels, num_labels=4)
-    expected = np.array([2, 1, 1, np.iinfo(dtype).min], dtype=dtype)
+    expected = _numbagg_group_result("group_nanmean", values, labels, num_labels=4)
 
+    # numbagg reduces integer means as float64, NaN for an empty group.
+    assert actual.dtype == expected.dtype == np.float64
+    np.testing.assert_array_equal(actual, np.array([2.5, 1.5, 1.0, np.nan]))
     np.testing.assert_array_equal(actual, expected)
 
 

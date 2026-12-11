@@ -143,10 +143,12 @@ def test_quantile_operand_with_nonunit_stride(step):
     _assert_matches_numbagg(values, quantiles, axis=-1)
 
 
-def test_nan_quantiles_match_numbagg():
+def test_nan_quantiles_are_rejected():
+    # numbagg >= 0.10 rejects a NaN quantile as outside [0, 1].
     values = _random_values(SMALL_TIER, seed=19)
 
-    _assert_matches_numbagg(values, [0.25, np.nan, 0.75])
+    with pytest.raises(ValueError, match="quantiles must be in the range"):
+        mojagg.nanquantile(values, [0.25, np.nan, 0.75])
 
 
 def test_all_nan_input_matches_numbagg():
