@@ -89,19 +89,27 @@ Direct calls do not modify `numbagg` or any other library. For integration with 
 
 ### Scoped Patching (Recommended)
 
-Use the `patch()` context manager to temporarily redirect `numbagg` calls within a specific block:
+Use `mojagg.patch()` for scoped registration. In this example (`pip install mojagg xarray numbagg`), Xarray's `rolling_exp().mean()` calls `mojagg.move_exp_nanmean` through the registered `numbagg` API:
 
 ```python
 import mojagg
+import numpy as np
 import xarray as xr
 
-with mojagg.patch():
-    # Inside this block, xarray and numbagg use compiled mojagg kernels
-    # automatically restored upon exiting
-    pass
+temperature = xr.DataArray(
+    [10.0, np.nan, 15.0],
+    dims="time",
+    coords={"time": ["2026-01-01", "2026-01-02", "2026-01-03"]},
+    name="temperature",
+)
 
-assert not mojagg.is_registered()
+with mojagg.patch():
+    smoothed = temperature.rolling_exp(time=3, window_type="span").mean()
+
+print(smoothed.values)  # [10. 10. 14.]
 ```
+
+The result keeps the `time` coordinates. Exiting the block restores the original `numbagg` functions.
 
 ### Global Registration
 

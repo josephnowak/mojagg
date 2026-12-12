@@ -171,28 +171,17 @@ def test_fill_integer_dtypes_bulk_copy(op_name, dtype):
 
 
 @pytest.mark.parametrize("op_name", ["ffill", "bfill"])
-def test_fill_multi_axis_tuple(op_name):
-    values = np.array(
-        [
-            [[np.nan, 1.0, np.nan, 4.0], [10.0, np.nan, 12.0, np.nan]],
-            [[np.nan, np.nan, 22.0, np.nan], [30.0, np.nan, np.nan, 33.0]],
-        ],
-        dtype=np.float64,
-    )
-    mojagg_fn = getattr(mojagg, op_name)
-    actual = mojagg_fn(values, axis=(0, 2))
+def test_fill_multi_axis_tuple_is_rejected(op_name):
+    # numbagg >= 0.10 fills along exactly one axis and rejects any other count.
+    values = np.zeros((2, 2, 4))
+    for axis in [(0, 2), [0, 2], range(2), ()]:
+        with pytest.raises(ValueError, match="exactly one axis can be passed"):
+            getattr(mojagg, op_name)(values, axis=axis)
 
-    # Reference computation by flattening the selected axes
-    execution = np.moveaxis(values, (0, 2), (-2, -1))
-    flattened = execution.reshape(execution.shape[:-2] + (-1,))
-    expected_execution = np.empty_like(flattened)
-    for outer, row in enumerate(flattened):
-        expected_execution[outer] = _numbagg_fill(op_name, row, limit=None, axis=-1)
-    expected = np.moveaxis(
-        expected_execution.reshape(execution.shape),
-        (-2, -1),
-        (0, 2),
-    )
 
-    np.testing.assert_allclose(actual, expected, equal_nan=True)
-    assert actual.shape == values.shape
+@pytest.mark.parametrize("op_name", ["ffill", "bfill"])
+@pytest.mark.parametrize("axis", [[1], np.int64(1), np.array(1), range(1, 2)])
+def test_fill_single_axis_spellings(op_name, axis):
+    values = np.array([[np.nan, 1.0, np.nan], [2.0, np.nan, np.nan]])
+    fn = getattr(mojagg, op_name)
+    np.testing.assert_array_equal(fn(values, axis=axis), fn(values, axis=1))

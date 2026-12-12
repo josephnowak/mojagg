@@ -8,6 +8,8 @@ import pandas as pd
 import pytest
 from numbagg.test.test_funcs import *  # noqa: F403
 from numbagg.test.test_grouped import *  # noqa: F403
+from numbagg.test.test_integer_extrema import *  # noqa: F403
+from numbagg.test.test_integer_fill import *  # noqa: F403
 from numbagg.test.test_matrix_functions import *  # noqa: F403
 from numbagg.test.test_moving import *  # noqa: F403
 from numbagg.test.test_moving_exp import *  # noqa: F403

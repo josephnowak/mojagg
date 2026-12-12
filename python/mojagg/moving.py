@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from mojagg import _native
-from mojagg._ops import _parse_window_min_count, _prepare_moving_array
+from mojagg._ops import _axis_tuple, _parse_window_min_count, _prepare_moving_array
 from mojagg.config import get_config
 from mojagg.moving_matrix import move_corrmatrix, move_covmatrix
 
@@ -17,21 +17,27 @@ def _normalize_axis(
     ndim: int,
     op: str,
     n_arrays: int = 1,
+    *,
+    only_one: str = "only one axis can be passed",
 ) -> int | None:
-    if isinstance(axis, tuple):
-        if axis == ():
-            if n_arrays > 1:
-                raise ValueError(
-                    "`axis` cannot be an empty tuple when passing more than one array; "
-                    "since we default to returning the input."
-                )
-            return None
-        if len(axis) != 1:
-            raise ValueError(f"only one axis can be passed to {op}; got {axis}")
-        axis = axis[0]
+    """Resolve a moving function's single axis, in any spelling numpy accepts.
+
+    An empty axis means no window to move along, so the caller returns its
+    input; ``None`` signals that case.
+    """
     if axis is None:
         raise TypeError(f"{op} axis must be an integer")
-    return int(np.lib.array_utils.normalize_axis_index(axis, ndim))
+    axes = _axis_tuple(axis)
+    if not axes:
+        if n_arrays > 1:
+            raise ValueError(
+                "`axis` cannot be empty when passing more than one array; "
+                "since we default to returning the input."
+            )
+        return None
+    if len(axes) != 1:
+        raise ValueError(f"{only_one} to {op}; got {axis}")
+    return int(np.lib.array_utils.normalize_axis_index(axes[0], ndim))
 
 
 def _validate_window(a_arr: np.ndarray, window: int, axis: int) -> None:
@@ -92,7 +98,7 @@ def _move_binary(
             f"{op} requires inputs with the same dtype; got {a_arr.dtype} and {b_arr.dtype}"
         )
 
-    requested_axis = axis[0] if isinstance(axis, tuple) else axis
+    requested_axis = _axis_tuple(axis)[0]
     b_axis = requested_axis if requested_axis < 0 else normalized_axis
     if a_arr.shape == b_arr.shape:
         # The planner can select both core axes directly without broadcasting.

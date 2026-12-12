@@ -16,6 +16,21 @@ from mojagg._reduce import _resolve_axes
 from mojagg.config import get_config
 
 _GROUP_VARIANCE_OPS = {"group_nanvar", "group_nanstd"}
+# numbagg ``sum_result``: bool and signed integers accumulate in int64,
+# unsigned integers in uint64.
+_GROUP_SUM_OPS = {"group_nansum", "group_nanprod", "group_nansum_of_squares"}
+# Float-valued results: integers are reduced as float64 (``supports_ints=False``).
+_GROUP_FLOAT_OPS = _GROUP_VARIANCE_OPS | {"group_nanmean"}
+# Results in the values' dtype. Kernels cover 32- and 64-bit integers; narrower
+# integers run on int32 and the result is cast back exactly.
+_GROUP_SAME_DTYPE_OPS = {
+    "group_nanmin",
+    "group_nanmax",
+    "group_nanfirst",
+    "group_nanlast",
+    "group_nanany",
+    "group_nanall",
+}
 
 
 def _normalize_group_axes(values: np.ndarray, labels: np.ndarray, axis) -> tuple[int, ...]:
@@ -36,9 +51,29 @@ def _normalize_group_axes(values: np.ndarray, labels: np.ndarray, axis) -> tuple
     return axes
 
 
+def _promote_group_values(values: np.ndarray, op_name: str) -> np.ndarray:
+    if values.dtype == np.dtype(np.bool_):
+        if op_name in _GROUP_VARIANCE_OPS:
+            raise TypeError(
+                f"{op_name} does not support boolean input. Convert to a numeric type first."
+            )
+        # numbagg converts supported boolean grouped inputs to int32 before
+        # selecting the gufunc signature.
+        values = values.astype(np.int32)
+    if not np.issubdtype(values.dtype, np.integer):
+        return values
+    if op_name in _GROUP_FLOAT_OPS:
+        return values.astype(np.float64)
+    if op_name in _GROUP_SUM_OPS:
+        target = np.uint64 if values.dtype.kind == "u" else np.int64
+        return values if values.dtype == target else values.astype(target)
+    if values.dtype.itemsize < 4:
+        return values.astype(np.int32)
+    return values
+
+
 def _prepare_group_call(values, labels, axis, num_labels, op_name):
     values_arr = np.asarray(values)
-    original_dtype = values_arr.dtype
     labels_arr = np.asarray(labels)
     if not values_arr.dtype.isnative or not labels_arr.dtype.isnative:
         raise TypeError("grouped operations require native-endian values and labels")
@@ -46,37 +81,29 @@ def _prepare_group_call(values, labels, axis, num_labels, op_name):
         raise TypeError(f"group labels do not support dtype {labels_arr.dtype}; supported: integer")
     if labels_arr.dtype not in (np.dtype(np.int32), np.dtype(np.int64)):
         labels_arr = labels_arr.astype(np.int64)
-    if values_arr.dtype == np.dtype(np.bool_):
-        if op_name in _GROUP_VARIANCE_OPS:
-            raise TypeError(
-                f"{op_name} does not support boolean input. Convert to a numeric type first."
-            )
-        # numbagg converts supported boolean grouped inputs to int32 before
-        # selecting the gufunc signature. Keep that conversion at the public
-        # boundary so native kernels only handle their registered dtypes.
-        values_arr = values_arr.astype(np.int32)
-    if np.issubdtype(values_arr.dtype, np.integer):
-        wide_unsigned = values_arr.dtype.kind == "u" and values_arr.dtype.itemsize >= 4
-        if op_name in _GROUP_VARIANCE_OPS or (op_name == "group_nanmean" and not wide_unsigned):
-            values_arr = values_arr.astype(np.float64)
-        elif values_arr.dtype.itemsize < 4:
-            values_arr = values_arr.astype(np.int32)
+    # bool presents as int32, as numbagg converts it before choosing a loop.
+    result_dtype = np.dtype(np.int32) if values_arr.dtype == np.bool_ else values_arr.dtype
+    values_arr = _promote_group_values(values_arr, op_name)
     _require_dtype(_native.groupby, op_name, values_arr.dtype)
     if values_arr.ndim == 0:
         values_arr = values_arr.reshape(1)
     if labels_arr.ndim == 0:
         labels_arr = labels_arr.reshape(1)
     axes = _normalize_group_axes(values_arr, labels_arr, axis)
+    if not axes:
+        # ``axis=()`` groups nothing: like numbagg, reduce over a fresh trailing
+        # length-1 axis with a matching one-element label array.
+        values_arr = values_arr.reshape(values_arr.shape + (1,))
+        labels_arr = labels_arr.reshape((1,))
+        axes = (values_arr.ndim - 1,)
     nlabels = _resolve_num_labels(labels_arr, num_labels)
-    return values_arr, labels_arr, axes, nlabels, original_dtype
+    return values_arr, labels_arr, axes, nlabels, result_dtype
 
 
 def _resolve_num_labels(labels: np.ndarray, num_labels) -> int:
-    required = 0
-    if labels.size:
-        max_label = int(np.max(labels, initial=-1))
-        if max_label >= 0:
-            required = max_label + 1
+    # Empty labels observe no group, so they stand in for a largest label of -1.
+    max_label = int(np.max(labels)) if labels.size else -1
+    required = max(max_label + 1, 0)
     if num_labels is not None:
         try:
             result = index(num_labels)
@@ -84,14 +111,16 @@ def _resolve_num_labels(labels: np.ndarray, num_labels) -> int:
             raise TypeError("num_labels must be an integer") from None
         if result < 0:
             raise ValueError("num_labels must be non-negative")
-        if result < required:
-            raise ValueError("num_labels must be greater than the maximum label")
+        if max_label >= result:
+            raise ValueError(
+                f"num_labels ({result}) must be greater than the largest label ({max_label})"
+            )
         return result
     return required
 
 
 def _group_reduce(op_name, values, labels, axis=None, num_labels=None, *, ddof=1):
-    values_arr, labels_arr, axes, nlabels, original_dtype = _prepare_group_call(
+    values_arr, labels_arr, axes, nlabels, result_dtype = _prepare_group_call(
         values, labels, axis, num_labels, op_name
     )
     label_axes = tuple(range(labels_arr.ndim))
@@ -101,14 +130,9 @@ def _group_reduce(op_name, values, labels, axis=None, num_labels=None, *, ddof=1
         (nlabels, ddof),
         get_config(),
     )
-    if (
-        op_name == "group_nanmean"
-        and np.issubdtype(original_dtype, np.integer)
-        and np.issubdtype(result.dtype, np.floating)
-    ):
-        integer_min = np.iinfo(original_dtype).min
+    if op_name in _GROUP_SAME_DTYPE_OPS and result.dtype != result_dtype:
         with np.errstate(invalid="ignore", over="ignore"):
-            return np.where(np.isnan(result), integer_min, result).astype(original_dtype)
+            return result.astype(result_dtype)
     return result
 
 
@@ -218,6 +242,10 @@ for _group_function in (
     _group_function.supports_bool = True
     _group_function.supports_ints = True
     _group_function.supports_ddof = False
+
+# numbagg reduces integer means as float64 (``supports_ints=False``) but still
+# accepts bool, which it converts to int32 first.
+group_nanmean.supports_ints = False
 
 for _group_function in (group_nanvar, group_nanstd):
     _group_function.supports_bool = False

@@ -13,7 +13,7 @@ import mojagg
             {},
             TypeError,
             "nansum does not support dtype <U1; supported: "
-            "['float32', 'float64', 'int32', 'int64']",
+            "['float32', 'float64', 'int64', 'uint64']",
         ),
         (
             mojagg.move_sum,
@@ -27,8 +27,7 @@ import mojagg
             (["x"], [0]),
             {},
             TypeError,
-            "group_nansum does not support dtype <U1; supported: "
-            "float64, float32, int64, int32, uint64, uint32",
+            "group_nansum does not support dtype <U1; supported: float64, float32, int64, uint64",
         ),
         (
             mojagg.nansum,
@@ -49,7 +48,7 @@ import mojagg
             ([1, 2], [0, 1]),
             {"num_labels": 1},
             ValueError,
-            "num_labels must be greater than the maximum label",
+            "num_labels (1) must be greater than the largest label (1)",
         ),
     ],
 )

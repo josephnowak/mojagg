@@ -31,7 +31,8 @@ struct GroupNanArgMinMax[
     comptime Signature = Tuple[
         CoreView[Self.value_t, False, CoreSpec[Flat[Dim[0]]]],
         CoreView[Self.label_t, False, CoreSpec[Flat[Dim[0]]]],
-        CoreView[Self.value_t, True, CoreSpec[Dim[1]]],
+        # Positions are int64, -1 for a group with no value (numbagg >= 0.10).
+        CoreView[DType.int64, True, CoreSpec[Dim[1]]],
     ]
 
     @staticmethod
@@ -59,14 +60,14 @@ struct GroupNanArgMinMax[
     @always_inline
     def get_best_ptr(
         mut self,
-        destination: Span[mut=True, Scalar[Self.value_t], _],
+        destination: Span[mut=True, Int64, _],
     ) -> Pointer[mut=True, Scalar[Self.value_t], MutUntrackedOrigin]:
         return self.preallocated.get_ptr(len(destination), Self._identity())
 
     @always_inline
     @staticmethod
     def _update_lane(
-        destination: Pointer[mut=True, Scalar[Self.value_t], _],
+        destination: Pointer[mut=True, Int64, _],
         best_values: Pointer[mut=True, Scalar[Self.value_t], _],
         label_value: Scalar[Self.label_t],
         value: Scalar[Self.value_t],
@@ -82,7 +83,7 @@ struct GroupNanArgMinMax[
             should_update = value <= current
 
         if should_update:
-            destination[unsafe_offset=label] = Scalar[Self.value_t](flat_index)
+            destination[unsafe_offset=label] = Int64(flat_index)
             best_values[unsafe_offset=label] = value
 
     @always_inline

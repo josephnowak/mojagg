@@ -27,11 +27,17 @@ wheel = ">=0.45"
 pytest = ">=8"
 pytest-codspeed = ">=3"   # lightweight regression suite
 numpy = ">=2.0"
-numbagg = "==0.9.4"    # Keep parity tests on the same reference across Python versions.
+# numbagg is the parity reference. conda-forge builds numbagg 0.10.0 only for
+# Python >=3.11, so it comes from PyPI (pure Python, >=3.10) to keep one
+# reference version across every environment; numba stays a conda package.
+numba = "*"
 bottleneck = ">=1.4"
 ruff = ">=0.8"
 pandas = ">=2.0,<4"
 xarray = ">=2024.1"
+
+[pypi-dependencies]
+numbagg = "==0.10.0"
 
 [target.linux-64.dependencies]
 auditwheel = ">=6"     # manylinux wheel repair
